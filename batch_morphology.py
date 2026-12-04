@@ -1,15 +1,7 @@
 #!/usr/bin/env python3
-"""Batch OAIZIB registration + frozen CartiMorph v16-final morphology.
+"""Batch knee MRI template registration and GPU cartilage morphometrics.
 
-Default/fixed morphology configuration:
-  --cart-surface-finetune
-  --paper-fcl-geometry
-  --balanced-scb-closing
-  --constrained-interface-scb-seed
-  --fc-contact-augment-inner
-
-The batch runner intentionally does not expose older candidate geometry modes.
-It reuses registrations/<id>/warped_template_seg.nii.gz when present and writes:
+Reuses registrations/<id>/warped_template_seg.nii.gz when present and writes:
   MorphQuant.csv
   MorphQuant_Compartments.csv
   FCL_Areas.csv
@@ -223,9 +215,8 @@ def process_case(
         "--knee-side", knee_side,
         "--cuda-visible-devices", cuda_visible_devices,
     ]
-    # Registration and morphology are intentionally separate here.  The old batch
-    # path delegated morphology to register_unigradicon.py, which silently dropped
-    # all v7-v15 morphology candidate/debug flags and always ran the default path.
+    # Registration and morphology are executed sequentially as separate steps so
+    # morphology flags are forwarded explicitly and registrations remain reusable.
     run_cmd(cmd)
     rerun_morphology(
         fixed_seg=fixed_seg,
@@ -255,11 +246,11 @@ def process_case(
 def main(argv: Optional[Sequence[str]] = None) -> int:
     here = Path(__file__).resolve().parent
     ap = argparse.ArgumentParser(
-        description="Batch OAIZIB uniGradICON registration and frozen CartiMorph v16-final morphology"
+        description="Batch bone-driven uniGradICON registration and GPU 20-ROI cartilage morphometrics"
     )
     ap.add_argument(
-        "--manifest", nargs="+", type=Path, default=[Path("manifests/cmtest.csv")],
-        help="CSV(s) with id,image,seg,knee_side columns",
+        "--manifest", nargs="+", type=Path, required=True,
+        help="CSV manifest(s) with id,image,seg,knee_side columns",
     )
     ap.add_argument("--template-root", type=Path, default=Path("templates"))
     ap.add_argument("--output-root", type=Path, default=Path("registrations"))
@@ -290,40 +281,30 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         help="pass --debug-surfaces to morphology-only reruns and save cAB/tAB/inner/scB diagnostics",
     )
     ap.add_argument(
-        "--physical-scb-mapping", action="store_true",
-        help="rejected v5 A/B option retained for reproducibility only; do not combine with v6 surface test",
-    )
-    ap.add_argument(
-        "--cart-surface-finetune", action="store_true",
-        help="candidate v6: grown-bone contact inner split + CartiMorph closing/restricted outer dilation",
-    )
-    ap.add_argument(
         "--surface-closing-iterations", type=int, default=4,
-        help="candidate v6 inner surface closing iterations (default 4)",
+        help="inner surface closing iterations (default: 4)",
     )
-    ap.add_argument("--paper-fcl-geometry", action="store_true")
-    ap.add_argument("--balanced-scb-closing", action="store_true")
-    ap.add_argument("--matlab-native-ic", action="store_true")
-    ap.add_argument("--compat-native-ic-map", action="store_true")
-    ap.add_argument("--interface-scb-seed", action="store_true",
-                    help="v13 candidate: seed tAB from observed-iC/prior surface intersection")
-    ap.add_argument("--overlap-interface-scb-seed", action="store_true",
-                    help="v14 candidate: seed tAB from bone-facing interface of subject/prior overlap")
-    ap.add_argument("--constrained-interface-scb-seed", action="store_true",
-                    help="v15 candidate: constrain overlap-interface seed mapping to rebased observed-iC bone domain")
-    ap.add_argument("--fc-contact-augment-inner", action="store_true",
-                    help="v16 candidate: FC only, augment Eq.11 OR inner seed with bone-contact faces")
     ap.add_argument(
         "--stage-roi-debug", action="store_true",
-        help="pass v12 reconstruction-stage ROI diagnostics; requires --debug-surfaces",
+        help="pass per-stage reconstruction ROI diagnostics; requires --debug-surfaces",
     )
+    # Deprecated experimental flags retained hidden for CLI compatibility only.
+    ap.add_argument("--physical-scb-mapping", action="store_true", help=argparse.SUPPRESS)
+    ap.add_argument("--cart-surface-finetune", action="store_true", help=argparse.SUPPRESS)
+    ap.add_argument("--paper-fcl-geometry", action="store_true", help=argparse.SUPPRESS)
+    ap.add_argument("--balanced-scb-closing", action="store_true", help=argparse.SUPPRESS)
+    ap.add_argument("--matlab-native-ic", action="store_true", help=argparse.SUPPRESS)
+    ap.add_argument("--compat-native-ic-map", action="store_true", help=argparse.SUPPRESS)
+    ap.add_argument("--interface-scb-seed", action="store_true", help=argparse.SUPPRESS)
+    ap.add_argument("--overlap-interface-scb-seed", action="store_true", help=argparse.SUPPRESS)
+    ap.add_argument("--constrained-interface-scb-seed", action="store_true", help=argparse.SUPPRESS)
+    ap.add_argument("--fc-contact-augment-inner", action="store_true", help=argparse.SUPPRESS)
     args = ap.parse_args(argv)
 
-    # v16-final is intentionally frozen. Older A/B flags remain in argparse only
-    # for command-line compatibility, but the final batch path below is fixed.
+    # Always run the validated production morphology configuration.
     if args.physical_scb_mapping or args.matlab_native_ic or args.compat_native_ic_map \
             or args.interface_scb_seed or args.overlap_interface_scb_seed:
-        ap.error("CartiMorph-v16-final does not allow older A/B morphology modes")
+        ap.error("Deprecated experimental morphology flags are not supported in this release")
     args.cart_surface_finetune = True
     args.paper_fcl_geometry = True
     args.balanced_scb_closing = True
@@ -339,16 +320,6 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         ap.error("--force-registration and --only-morphology are mutually exclusive")
     if args.stage_roi_debug and not args.debug_surfaces:
         ap.error("--stage-roi-debug requires --debug-surfaces")
-    if args.interface_scb_seed and not (args.cart_surface_finetune and args.paper_fcl_geometry):
-        ap.error("--interface-scb-seed requires --cart-surface-finetune and --paper-fcl-geometry")
-    if args.overlap_interface_scb_seed and not (args.cart_surface_finetune and args.paper_fcl_geometry):
-        ap.error("--overlap-interface-scb-seed requires --cart-surface-finetune and --paper-fcl-geometry")
-    if args.constrained_interface_scb_seed and not (args.cart_surface_finetune and args.paper_fcl_geometry):
-        ap.error("--constrained-interface-scb-seed requires --cart-surface-finetune and --paper-fcl-geometry")
-    if args.fc_contact_augment_inner and not args.cart_surface_finetune:
-        ap.error("--fc-contact-augment-inner requires --cart-surface-finetune")
-    if sum(bool(x) for x in (args.interface_scb_seed, args.overlap_interface_scb_seed, args.constrained_interface_scb_seed)) > 1:
-        ap.error("v13/v14/v15 seed flags are alternative A/B modes")
 
     failures: list[tuple[str, str]] = []
     counts = {"registered+morphology": 0, "morphology-only": 0, "skipped": 0}

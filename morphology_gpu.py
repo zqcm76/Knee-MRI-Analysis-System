@@ -940,10 +940,9 @@ def transfer_roi_masks_nn(source: Mesh, target: Mesh, source_masks: Dict[int, np
     """Transfer ROI membership from compatibility iC to native iC by nearest vertex.
 
     MATLAB's mesh pipeline preserves rounded voxel-row identity between mesh_iC
-    and mesh_scB. skimage marching-cubes does not. v11 keeps the bone-rebased
-    iC only as a correspondence chart: parcellate it as in v9, then transfer ROI
-    membership to the original native cartilage iC without moving native metric
-    geometry.
+    and mesh_scB, whereas skimage marching-cubes does not. This helper uses the
+    bone-rebased iC as a correspondence chart to transfer ROI membership to the
+    original native cartilage iC without moving native metric geometry.
     """
     out = {int(r): np.zeros(len(target.vertices_sub), dtype=bool) for r in source_masks}
     if source.empty or target.empty:
@@ -1393,18 +1392,13 @@ def split_cartilage_mesh(cart: np.ndarray, bone: np.ndarray, whole: Mesh,
                          contact_augment_inner: bool = False) -> Tuple[Mesh, Mesh]:
     """Split the whole cartilage mesh into inner/outer surfaces.
 
-    ``finetune=False`` is the bit-for-bit pre-v6 compatibility path.
+    ``finetune=False`` uses the legacy AND-complement path.
 
-    ``finetune=True`` is the v7 CartiMorph candidate.  It follows the public
-    MATLAB face-extraction semantics directly: Eq. (11)/(12) boundary voxels are
-    mapped to the *shared whole-cartilage mesh* with OR face extraction (a face is
-    selected when at least one of its vertices belongs to the target set), then
-    the inner patch is surface-closed and the outer patch is grown by restricted
-    surface dilation in ``whole - fine_inner``.
-
-    v6's grown-bone contact classifier is retained only as a diagnostic because
-    the real OAIZIB case showed that it destroys tibial inner surfaces
-    (mTC/lTC), while the direct Eq.11 OR areas are anatomically plausible.
+    ``finetune=True`` follows the public CartiMorph face-extraction semantics:
+    Eq. (11)/(12) boundary voxels are mapped to the shared whole-cartilage mesh
+    with OR face extraction (selecting a face when at least one vertex belongs
+    to the target set), then the inner patch is surface-closed and the outer
+    patch is grown by restricted surface dilation in ``whole - fine_inner``.
     """
     inter_subs, outer_subs = init_boundary_split_w_bone(cart, bone, need_outer=True)
 
@@ -1434,11 +1428,9 @@ def split_cartilage_mesh(cart: np.ndarray, bone: np.ndarray, whole: Mesh,
     fo0 = _unique_faces(extract_faces_or(whole, outer_subs))
     fi_eq11 = fi0.copy()
 
-    # v6 contact classifier is diagnostics only in the v7 default path because it
-    # failed badly on tibial cartilage.  v16 introduces a *femur-only* compatibility
-    # augmentation: keep every official Eq.11 OR face, then add bone-facing contact
-    # faces that skimage half-voxel/rounding can miss during exact row matching.
-    # The caller enables this only for FC; mTC/lTC remain bit-for-bit v7.
+    # Contact classifier is kept as a diagnostic for tibial cartilage and used
+    # as a femur-only augmentation when contact_augment_inner=True: keep every
+    # Eq.11 OR face and add bone-facing contact faces missed by half-voxel rounding.
     contact_i, contact_o, ftransition, _ = _coarse_cartilage_contact_faces(cart, bone, whole)
     contact_added = np.empty((0, 3), dtype=np.int64)
     if contact_augment_inner and len(contact_i):
@@ -1487,8 +1479,8 @@ def split_cartilage_mesh(cart: np.ndarray, bone: np.ndarray, whole: Mesh,
 
     if debug_info is not None:
         debug_info.update({
-            "surface_split_mode": ("v16_fc_eq11or_plus_contact_closing_restricted_outer"
-                                   if contact_augment_inner else "v7_eq11or_closing_restricted_outer"),
+            "surface_split_mode": ("fc_eq11or_plus_contact_closing_restricted_outer"
+                                   if contact_augment_inner else "eq11or_closing_restricted_outer"),
             "surface_split_fallback": fallback,
             "surface_closing_iterations_dilation": int(it),
             "surface_closing_iterations_erosion": int(it),
@@ -1496,9 +1488,9 @@ def split_cartilage_mesh(cart: np.ndarray, bone: np.ndarray, whole: Mesh,
             "contact_augmented_inner_faces_preclosing": int(len(fi0)),
             "contact_added_inner_faces_preclosing": int(len(contact_added)),
             "eq12_or_outer_faces": int(len(fo0)),
-            "v6_contact_inner_faces_diagnostic": int(len(contact_i)),
-            "v6_contact_outer_faces_diagnostic": int(len(contact_o)),
-            "v6_transition_faces_diagnostic": int(len(ftransition)),
+            "contact_inner_faces_diagnostic": int(len(contact_i)),
+            "contact_outer_faces_diagnostic": int(len(contact_o)),
+            "transition_faces_diagnostic": int(len(ftransition)),
             "fine_inner_faces": int(len(fi_fine)),
             "fine_outer_faces": int(len(fo_fine)),
             "fine_inner_boundary_vertices": int(len(border_ids)),
@@ -1512,9 +1504,9 @@ def split_cartilage_mesh(cart: np.ndarray, bone: np.ndarray, whole: Mesh,
                 "contact_augmented_inner_area_mm2_preclosing": _faces_area_numpy(whole, fi0, vv),
                 "contact_added_inner_area_mm2_preclosing": _faces_area_numpy(whole, contact_added, vv),
                 "eq12_or_outer_area_mm2": _faces_area_numpy(whole, fo0, vv),
-                "v6_contact_inner_area_mm2_diagnostic": _faces_area_numpy(whole, contact_i, vv),
-                "v6_contact_outer_area_mm2_diagnostic": _faces_area_numpy(whole, contact_o, vv),
-                "v6_transition_area_mm2_diagnostic": _faces_area_numpy(whole, ftransition, vv),
+                "contact_inner_area_mm2_diagnostic": _faces_area_numpy(whole, contact_i, vv),
+                "contact_outer_area_mm2_diagnostic": _faces_area_numpy(whole, contact_o, vv),
+                "transition_area_mm2_diagnostic": _faces_area_numpy(whole, ftransition, vv),
                 "fine_inner_area_mm2": _faces_area_numpy(whole, fi_fine, vv),
                 "fine_outer_area_mm2": _faces_area_numpy(whole, fo_fine, vv),
             })
@@ -2086,17 +2078,11 @@ def build_total_subchondral_mesh(bone: np.ndarray, cart: np.ndarray, warped_cart
     if debug_info is not None:
         debug_info["cart_prior_overlap_voxels"] = int(len(overlap0))
 
-    # Seed A/B modes.
-    #
-    # v15 compatibility candidate: keep v14's strict subject/prior overlap
-    # bone-facing interface voxels, but DO NOT search the whole folded bone mesh
-    # for their nearest vertices.  Every source voxel belongs to observed subject
-    # cartilage, so its Eq.22 seed correspondence must remain on the observed
-    # cartilage/bone interface.  We therefore search only bone vertices already
-    # represented by the rebased observed iC, retain v14's voxel closing/component
-    # filtering, then clamp the resulting bone faces back to that same observed
-    # interface face domain.  This preserves a dense voxel-domain seed while
-    # preventing the cross-condyle/global-nearest projection seen in v14.
+    # Constrained overlap-interface seed: map bone-facing voxels of the
+    # subject/prior cartilage overlap strictly onto bone vertices already
+    # represented by the rebased observed iC, apply voxel closing and component
+    # filtering, then clamp resulting faces back to observed iC. This prevents
+    # cross-condyle nearest-neighbor projection on folded femoral geometry.
     if constrained_interface_scb_seed:
         overlap_mask = c_bool & w_bool
         inter_overlap_subs, _ = init_boundary_split_w_bone(overlap_mask, bone, need_outer=False)
@@ -2135,8 +2121,8 @@ def build_total_subchondral_mesh(bone: np.ndarray, cart: np.ndarray, warped_cart
             seed_mask.fill(False)
             seed_mask[sl_seed] = sm
 
-        # Convert the closed voxel seed back to the subject bone surface exactly
-        # as v14 does, then discard any face outside the observed-iC face domain.
+        # Convert the closed voxel seed back to the subject bone surface and
+        # discard any face outside the observed-iC face domain.
         ss_b = matlab_round(bm.vertices_sub).astype(np.int64)
         ok_b = _valid_subs(ss_b, cart.shape)
         vv = np.zeros(len(ss_b), dtype=bool)
@@ -2155,7 +2141,7 @@ def build_total_subchondral_mesh(bone: np.ndarray, cart: np.ndarray, warped_cart
             seed_area = _faces_area_numpy(bm, faces, vox)
             rb_area = _faces_area_numpy(bm, rb, vox)
             debug_info.update({
-                "scb_seed_mode": "v15_constrained_overlap_interface_observed_iC",
+                "scb_seed_mode": "constrained_overlap_interface_observed_iC",
                 "overlap_interface_subs_count": int(len(inter_overlap_subs)),
                 "overlap_interface_candidate_observed_vertices": int(len(obs_vertex_ids)),
                 "overlap_interface_mapped_observed_vertices": int(len(mapped_obs_ids)),
@@ -2171,10 +2157,8 @@ def build_total_subchondral_mesh(bone: np.ndarray, cart: np.ndarray, warped_cart
                 "seed_rebased_coverage_fraction_area": (seed_area / rb_area if rb_area > 0 else float("nan")),
             })
 
-    # v14 retains the same overlap-interface source but still maps it to the
-    # globally nearest vertex of the full subject bone surface.  Kept only for
-    # A/B reproducibility after the real folded-femur case exposed cross-sheet
-    # seed correspondence.
+    # Overlap-interface source mapped to the globally nearest vertex of the full
+    # subject bone surface (retained for ablation reproducibility).
     elif overlap_interface_scb_seed:
         overlap_mask = c_bool & w_bool
         inter_overlap_subs, _ = init_boundary_split_w_bone(overlap_mask, bone, need_outer=False)
@@ -2222,7 +2206,7 @@ def build_total_subchondral_mesh(bone: np.ndarray, cart: np.ndarray, warped_cart
             seed_area = _faces_area_numpy(bm, sf, vox)
             obs_seed_area = _faces_area_numpy(bm, supported_by_observed, vox)
             debug_info.update({
-                "scb_seed_mode": "v14_overlap_bone_interface_voxels",
+                "scb_seed_mode": "overlap_bone_interface_voxels",
                 "overlap_interface_subs_count": int(len(inter_overlap_subs)),
                 "overlap_interface_mapped_bone_vertices": int(np.count_nonzero(keep_v)),
                 "seed_voxels_before_closing": seed_before,
@@ -2232,7 +2216,7 @@ def build_total_subchondral_mesh(bone: np.ndarray, cart: np.ndarray, warped_cart
                 "seed_observed_support_fraction_area": (obs_seed_area / seed_area if seed_area > 0 else float("nan")),
             })
 
-    # v13 experimental compatibility mode retained only for reproducibility.
+    # Experimental face-space intersection seed mode (retained for reproducibility).
     elif interface_scb_seed and len(rebased_faces):
         pts_prior = np.argwhere(w_bool)
         prior_v = np.zeros(len(bm.vertices_sub), dtype=bool)
@@ -2253,7 +2237,7 @@ def build_total_subchondral_mesh(bone: np.ndarray, cart: np.ndarray, warped_cart
             rb_area = _faces_area_numpy(bm, rb, vox)
             seed_area = _faces_area_numpy(bm, faces, vox)
             debug_info.update({
-                "scb_seed_mode": "v13_observed_iC_intersect_prior_surface",
+                "scb_seed_mode": "observed_iC_intersect_prior_surface",
                 "interface_seed_prior_mapped_vertices": int(np.count_nonzero(prior_v)),
                 "interface_seed_prior_mapped_faces": int(len(prior_faces)),
                 "interface_seed_rebased_faces": int(len(rb)),
@@ -2264,7 +2248,7 @@ def build_total_subchondral_mesh(bone: np.ndarray, cart: np.ndarray, warped_cart
                 "seed_voxels_after_closing_component_filter": 0,
             })
     else:
-        # Legacy v3-v12 seed mapper: source overlap voxels -> nearest bone vertex.
+        # Legacy seed mapper: source overlap voxels -> nearest bone vertex.
         keep_v = np.zeros(len(bm.vertices_sub), dtype=bool)
         if len(overlap0):
             dst_p = torch.as_tensor((overlap0 + 1) * map_scale[None, :], dtype=torch.float32, device=device)
@@ -2351,10 +2335,8 @@ def build_total_subchondral_mesh(bone: np.ndarray, cart: np.ndarray, warped_cart
     # 2.6(4-7): fine mesh closing, sharp-edge removal, edge completion, keep large comps.
     extent = 4.0 if cartilage_name == "FemoralCartilage" else 3.0
     it_d = int(matlab_round(extent / float(vox[0])))
-    # v9 A/B candidate.  The public CartiMorph closing operator takes separate
-    # dilation/erosion counts.  The old port hard-coded erosion=dilation+4; in
-    # oaizib_467 this removed most of the surface just added by curve filling.
-    # Test a balanced closing without changing any earlier reconstruction step.
+    # Balanced closing uses equal dilation and erosion iterations instead of
+    # over-eroding curve-filled denuded patches.
     it_e = it_d if balanced_scb_closing else it_d + 4
     faces = _surface_closing(faces, bm.faces, it_d, it_e)
     if debug_info is not None:
@@ -2708,14 +2690,12 @@ def morphometrics_gpu(seg: np.ndarray, reg: np.ndarray, vox: np.ndarray, labels:
         scb_debug = {} if debug_surface_data is not None else None
         _t = _prof_start()
         if not split_inner.empty:
-            # build_total_subchondral_mesh returns a bone-rebased copy of iC only
-            # as a Python marching-cubes compatibility aid for tAB reconstruction.
-            # MATLAB keeps mesh_iC and mesh_scB as independent meshes during
-            # morphometrics.  v10 therefore does not overwrite the native iC.
+            # build_total_subchondral_mesh returns a bone-rebased copy of iC as a
+            # marching-cubes compatibility aid for tAB reconstruction while keeping
+            # reconstructed tAB independent of observed iC.
             rebased_inner, scb = build_total_subchondral_mesh(
                 bone, cart, prior, split_inner, vox, device, matlab_name, bone_mesh=bone_mesh,
                 debug_info=scb_debug, physical_mapping=physical_scb_mapping,
-                # Both v8 and v10 keep reconstructed tAB independent of observed iC.
                 paper_fcl_geometry=(paper_fcl_geometry or matlab_native_ic or compat_native_ic_map),
                 balanced_scb_closing=balanced_scb_closing,
                 stage_roi_debug=stage_roi_debug,
@@ -2728,9 +2708,6 @@ def morphometrics_gpu(seg: np.ndarray, reg: np.ndarray, vox: np.ndarray, labels:
             scb = Mesh(np.empty((0, 3), np.float64), np.empty((0, 3), np.int64))
         _prof_end(f"11_{key}_scb_reconstruction", _t)
 
-        # Strict MATLAB metric geometry candidate: thickness is measured from the
-        # native cartilage inner surface (mesh_iC), not from its bone-projected
-        # compatibility copy.  The old v3-v9 path is preserved when the flag is off.
         metric_inner = split_inner if (matlab_native_ic or compat_native_ic_map) else rebased_inner
         _t = _prof_start()
         th = cartilage_thickness_gpu(metric_inner, outer, vox, depth, nroi, device) \
@@ -2746,8 +2723,8 @@ def morphometrics_gpu(seg: np.ndarray, reg: np.ndarray, vox: np.ndarray, labels:
     # MATLAB stage [2] Cartilage Parcellation: rule-based *surface* partitioning.
     _t = _prof_start()
     if compat_native_ic_map:
-        # v11: preserve v9's robust row correspondence on rebased iC, then
-        # transfer those ROI identities back to native iC for cAB/thickness.
+        # Preserve row correspondence on rebased iC, then transfer ROI identities
+        # back to native iC for cAB/thickness.
         fc_rb_im, fc_sm = surface_parcellation_fc(
             states["FC"]["rebased_inner"], states["FC"]["scb"], vox, knee_side, cc_percentage
         )
@@ -2876,11 +2853,7 @@ def morphometrics_gpu(seg: np.ndarray, reg: np.ndarray, vox: np.ndarray, labels:
                         "zero_padded_denominator": int(len(vals_all)),
                     })
         else:
-            # MATLAB-style independent metric meshes.  In v10 ``inner`` is the
-            # native cartilage iC while tAB remains the independently reconstructed
-            # scB.  wrapper_regionalMorphQuant measures their regional areas
-            # separately and dABp is clipped later by regional_fcl_gpu.
-            # With v10 disabled this also retains the original legacy branch.
+            # Independent metric meshes path (retained for reference).
             cab_st = area_by_roi_masks_gpu(inner, imasks, vox, device)
             tab_st = area_by_roi_masks_gpu(scb, smasks, vox, device)
             cAB += cab_st
@@ -2932,9 +2905,8 @@ def morphometrics_gpu(seg: np.ndarray, reg: np.ndarray, vox: np.ndarray, labels:
                     cabv = float(cab_dbg[r - 1])
                     tabv = float(tab_dbg[r - 1])
                     fcl_pct = float(max((tabv - cabv) / tabv, 0.0) * 100.0) if tabv != 0 else float("nan")
-                    # v10 A/B diagnostic: evaluate how the old bone-rebased
-                    # compatibility surface would populate this same scB region,
-                    # without using it for the actual metrics.
+                    # Diagnostic: evaluate how the bone-rebased surface populates
+                    # this same scB region without altering the metrics.
                     rb_n = None
                     rb_area = None
                     if (matlab_native_ic or compat_native_ic_map):
@@ -2952,7 +2924,7 @@ def morphometrics_gpu(seg: np.ndarray, reg: np.ndarray, vox: np.ndarray, labels:
                         "compartment": next((k for k, v in states.items() if v is st), ""),
                         "roi": ROI_NAMES[r - 1],
                         "roi_index": int(r),
-                        "metric_geometry_mode": ("v11_native_iC_via_rebased_correspondence" if compat_native_ic_map
+                        "metric_geometry_mode": ("native_iC_via_rebased_correspondence" if compat_native_ic_map
                                                  else "matlab_native_iC_independent_cAB_tAB" if matlab_native_ic
                                                  else "legacy_independent_area_difference"),
                         "metric_inner_surface_mode": ("native_cartilage_iC_rebased_correspondence" if compat_native_ic_map
@@ -2981,10 +2953,10 @@ def morphometrics_gpu(seg: np.ndarray, reg: np.ndarray, vox: np.ndarray, labels:
         mapped = map_surface_labels_to_cartilage_gpu(st["cart"], inner.vertices_sub, ilab, device)
         volume_labelmap[mapped > 0] = mapped[mapped > 0]
 
-    # v12 diagnostic only: localize reconstructed-tAB expansion by ROI at each
-    # reconstruction stage.  Final scB ROI identities are transferred to the full
+    # Diagnostic only: localize reconstructed-tAB expansion by ROI at each
+    # reconstruction stage. Final scB ROI identities are transferred to the full
     # subject-bone mesh by nearest vertex, then the same OR-face area convention is
-    # applied to seed / connectivity-hole / curve-fill / closing faces.  This does
+    # applied to seed / connectivity-hole / curve-fill / closing faces. This does
     # not modify cAB, tAB, thickness, volume, or the returned label map.
     if debug_surface_data is not None and stage_roi_debug:
         roi_rows_stage = debug_surface_data.setdefault("rois", [])
@@ -3085,7 +3057,7 @@ def morphometrics_gpu(seg: np.ndarray, reg: np.ndarray, vox: np.ndarray, labels:
                     "scb_denuded_area_mm2_exact": float(areas_dbg[~cov_faces_dbg].sum()) if len(areas_dbg) else 0.0,
                 })
             else:
-                row["metric_geometry_mode"] = ("v11_native_iC_via_rebased_correspondence" if compat_native_ic_map
+                row["metric_geometry_mode"] = ("native_iC_via_rebased_correspondence" if compat_native_ic_map
                                                else "matlab_native_iC_independent_cAB_tAB" if matlab_native_ic
                                                else "legacy_independent_area_difference")
                 if matlab_native_ic:
@@ -3110,8 +3082,7 @@ def morphometrics_gpu(seg: np.ndarray, reg: np.ndarray, vox: np.ndarray, labels:
     # the method definition in the CartiMorph paper.
     vols = regional_volumes_gpu(volume_labelmap, vox, device, legacy_matlab_volume_norm)
 
-    # v16-final reporting sidecars. The morphology above is frozen; this block
-    # only exposes quantities already computed on the final v16 geometry.
+    # Reporting sidecars exposing compartment-level and per-ROI area audit tables.
     if final_export_data is not None:
         fcl_np = fcl.detach().cpu().numpy()
         cab_np = cAB.detach().cpu().numpy()
@@ -3290,70 +3261,32 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         help="write diagnostic cAB/tAB/inner/scB tables next to MorphQuant.csv; no numerical changes",
     )
     ap.add_argument(
-        "--physical-scb-mapping", action="store_true",
-        help="rejected v5 A/B option retained for reproducibility only; official-parity default is raw voxel-index scB mapping",
-    )
-    ap.add_argument(
-        "--cart-surface-finetune", action="store_true",
-        help="candidate v7: use public Eq.11/Eq.12 OR face extraction, then CartiMorph inner closing / restricted outer dilation",
-    )
-    ap.add_argument(
         "--surface-closing-iterations", type=int, default=4,
-        help="surface dilation and erosion iterations for candidate cartilage inner-surface closing (default 4)",
-    )
-    ap.add_argument(
-        "--paper-fcl-geometry", action="store_true",
-        help="candidate v8: follow paper Eq.21-22 by keeping reconstructed tAB independent; do not force observed iC faces into tAB",
-    )
-    ap.add_argument(
-        "--balanced-scb-closing", action="store_true",
-        help="candidate v9: use equal dilation/erosion iterations for final reconstructed-tAB surface closing instead of legacy erosion=dilation+4",
-    )
-    ap.add_argument(
-        "--matlab-native-ic", action="store_true",
-        help="candidate v10: keep native cartilage mesh_iC for thickness/cAB/parcellation; use bone rebase only internally for reconstructed tAB",
-    )
-    ap.add_argument(
-        "--compat-native-ic-map", action="store_true",
-        help="candidate v11: transfer v9 rebased-iC ROI/coverage correspondence back to native iC metric geometry",
-    )
-    ap.add_argument(
-        "--interface-scb-seed", action="store_true",
-        help=("v13 candidate: construct Eq.22 seed in bone-surface face space as "
-              "rebased observed iC intersect warped-prior footprint, instead of projecting "
-              "all overlap volume voxels to the globally nearest bone surface")
-    )
-    ap.add_argument(
-        "--overlap-interface-scb-seed", action="store_true",
-        help=("v14 candidate: construct Eq.22 seed from only the bone-facing interface voxels "
-              "of subject-cartilage intersect warped-prior, then use the legacy bone-surface "
-              "mapping/closing path; avoids projecting the full overlap cartilage volume")
-    )
-    ap.add_argument(
-        "--constrained-interface-scb-seed", action="store_true",
-        help=("v15 candidate: map v14 overlap-interface voxels only to the rebased observed-iC "
-              "bone domain, retain voxel closing/component filtering, then clamp seed faces to "
-              "observed iC; prevents folded-femur cross-sheet nearest-neighbor mapping")
-    )
-    ap.add_argument(
-        "--fc-contact-augment-inner", action="store_true",
-        help=("v16 candidate: FC only, augment the public Eq.11 OR inner-surface seed with "
-              "grown-bone contact faces missed by skimage half-voxel/rounding; mTC/lTC remain v7")
+        help="surface dilation and erosion iterations for cartilage inner-surface closing (default: 4)",
     )
     ap.add_argument(
         "--stage-roi-debug", action="store_true",
-        help="v12 diagnostic only: report seed/hole/curve/close reconstructed-tAB area and exact-face denuded area by final ROI; requires --debug-surfaces",
+        help="diagnostic only: report per-stage reconstructed tAB area and denuded area by ROI; requires --debug-surfaces",
     )
+    # Deprecated experimental flags retained hidden for CLI compatibility only.
+    ap.add_argument("--physical-scb-mapping", action="store_true", help=argparse.SUPPRESS)
+    ap.add_argument("--cart-surface-finetune", action="store_true", help=argparse.SUPPRESS)
+    ap.add_argument("--paper-fcl-geometry", action="store_true", help=argparse.SUPPRESS)
+    ap.add_argument("--balanced-scb-closing", action="store_true", help=argparse.SUPPRESS)
+    ap.add_argument("--matlab-native-ic", action="store_true", help=argparse.SUPPRESS)
+    ap.add_argument("--compat-native-ic-map", action="store_true", help=argparse.SUPPRESS)
+    ap.add_argument("--interface-scb-seed", action="store_true", help=argparse.SUPPRESS)
+    ap.add_argument("--overlap-interface-scb-seed", action="store_true", help=argparse.SUPPRESS)
+    ap.add_argument("--constrained-interface-scb-seed", action="store_true", help=argparse.SUPPRESS)
+    ap.add_argument("--fc-contact-augment-inner", action="store_true", help=argparse.SUPPRESS)
     ap.add_argument("--save-subregions-npy", help="optional 20-label subject cartilage parcellation .npy")
     ap.add_argument("--save-meta-json", help="optional metadata JSON")
     args = ap.parse_args(argv)
 
-    # CartiMorph-v16-final is frozen. Older A/B flags remain parseable for
-    # backwards-compatible error messages, but this release always executes
-    # the validated v16 configuration.
+    # Always run the validated production morphology configuration.
     if args.physical_scb_mapping or args.matlab_native_ic or args.compat_native_ic_map \
             or args.interface_scb_seed or args.overlap_interface_scb_seed:
-        ap.error("CartiMorph-v16-final does not allow older A/B morphology modes")
+        ap.error("Deprecated experimental morphology flags are not supported in this release")
     args.cart_surface_finetune = True
     args.paper_fcl_geometry = True
     args.balanced_scb_closing = True
@@ -3365,30 +3298,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     args.interface_scb_seed = False
     args.overlap_interface_scb_seed = False
 
-    if args.paper_fcl_geometry and not args.cart_surface_finetune:
-        ap.error("--paper-fcl-geometry requires --cart-surface-finetune (v8 builds on the v7 Eq.11 OR surface split)")
-    if args.balanced_scb_closing and not (args.paper_fcl_geometry or args.matlab_native_ic or args.compat_native_ic_map):
-        ap.error("--balanced-scb-closing requires --paper-fcl-geometry, --matlab-native-ic, or --compat-native-ic-map")
-    if args.matlab_native_ic and not args.cart_surface_finetune:
-        ap.error("--matlab-native-ic requires --cart-surface-finetune (v10 builds on the v7 Eq.11 OR surface split)")
-    if args.matlab_native_ic and args.paper_fcl_geometry:
-        ap.error("--matlab-native-ic and --paper-fcl-geometry are alternative metric-geometry A/B modes; do not enable both")
-    if args.compat_native_ic_map and not args.cart_surface_finetune:
-        ap.error("--compat-native-ic-map requires --cart-surface-finetune")
-    if args.compat_native_ic_map and (args.matlab_native_ic or args.paper_fcl_geometry):
-        ap.error("--compat-native-ic-map is an alternative v11 A/B mode; do not combine it with v8/v10")
     if args.stage_roi_debug and not args.debug_surfaces:
         ap.error("--stage-roi-debug requires --debug-surfaces")
-    if args.interface_scb_seed and not (args.cart_surface_finetune and args.paper_fcl_geometry):
-        ap.error("--interface-scb-seed requires --cart-surface-finetune and --paper-fcl-geometry")
-    if args.overlap_interface_scb_seed and not (args.cart_surface_finetune and args.paper_fcl_geometry):
-        ap.error("--overlap-interface-scb-seed requires --cart-surface-finetune and --paper-fcl-geometry")
-    if args.constrained_interface_scb_seed and not (args.cart_surface_finetune and args.paper_fcl_geometry):
-        ap.error("--constrained-interface-scb-seed requires --cart-surface-finetune and --paper-fcl-geometry")
-    if args.fc_contact_augment_inner and not args.cart_surface_finetune:
-        ap.error("--fc-contact-augment-inner requires --cart-surface-finetune")
-    if sum(bool(x) for x in (args.interface_scb_seed, args.overlap_interface_scb_seed, args.constrained_interface_scb_seed)) > 1:
-        ap.error("--interface-scb-seed, --overlap-interface-scb-seed and --constrained-interface-scb-seed are alternative seed A/B modes")
 
     seg, vox0 = load_volume(args.seg)
     reg, _ = load_volume(args.registration)
@@ -3460,7 +3371,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 prefix += (
                     f"wholeA={row.get('whole_cartilage_area_mm2', float('nan')):.3f} "
                     f"eq11orA={row.get('eq11_or_inner_area_mm2', float('nan')):.3f} "
-                    f"contactA={row.get('v6_contact_inner_area_mm2_diagnostic', float('nan')):.3f} "
+                    f"contactA={row.get('contact_inner_area_mm2_diagnostic', float('nan')):.3f} "
                     f"fineInA={row.get('fine_inner_area_mm2', float('nan')):.3f} "
                 )
             print(
@@ -3502,7 +3413,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 f"finalTh={row['final_zero_padded_mean_mm']:.3f}"
                 + ((f" rbV={row.get('rebased_iC_vertices_same_scb_region_diagnostic', 0)}"
                     f" rbA={row.get('rebased_iC_area_same_scb_region_mm2_diagnostic', 0.0):.3f}")
-                   if row.get('metric_geometry_mode') in {'matlab_native_iC_independent_cAB_tAB','v11_native_iC_via_rebased_correspondence'} else "")
+                   if row.get('metric_geometry_mode') in {'matlab_native_iC_independent_cAB_tAB','native_iC_via_rebased_correspondence'} else "")
             )
         if args.stage_roi_debug:
             print("SURFACE_DEBUG_STAGE_ROIS")
@@ -3535,54 +3446,19 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             "volume_scale_factor": float(np.linalg.norm(vox) if args.legacy_matlab_volume_norm else np.prod(vox)),
             "voxel_volume_mm3": float(np.prod(vox)),
             "fcl_scale_mode": "legacy_fraction_0_1" if args.legacy_fcl_fraction else "percent_0_100",
-            "release": "CartiMorph-v16-final",
-            "performance_mode": (
-                "cartimorph_v16_final" if (
-                    args.cart_surface_finetune
-                    and args.paper_fcl_geometry
-                    and args.balanced_scb_closing
-                    and args.constrained_interface_scb_seed
-                    and args.fc_contact_augment_inner
-                    and not args.physical_scb_mapping
-                    and not args.matlab_native_ic
-                    and not args.compat_native_ic_map
-                    and not args.interface_scb_seed
-                    and not args.overlap_interface_scb_seed
-                )
-                else "exact_optimized_fp64_v16_fc_contact_augmented_inner_candidate" if args.fc_contact_augment_inner
-                else "exact_optimized_fp64_v15_constrained_interface_seed_candidate" if args.constrained_interface_scb_seed
-                else "exact_optimized_fp64_v14_overlap_interface_seed_candidate" if args.overlap_interface_scb_seed
-                else "exact_optimized_fp64_v13_interface_seed_candidate" if args.interface_scb_seed
-                else "exact_optimized_fp64_v11_native_iC_rebased_correspondence_candidate" if args.compat_native_ic_map
-                else "exact_optimized_fp64_v10_matlab_native_iC_candidate" if args.matlab_native_ic
-                else "exact_optimized_fp64_v9_balanced_scb_closing_candidate" if args.balanced_scb_closing
-                else "exact_optimized_fp64_v8_paper_fcl_candidate" if args.paper_fcl_geometry
-                else ("exact_optimized_fp64_v7_eq11or_surface_candidate" if args.cart_surface_finetune
-                      else ("exact_optimized_fp64_v5_physical_scb_candidate" if args.physical_scb_mapping else "exact_optimized_fp64_v3_bbox"))
-            ),
-            "scb_nn_mapping_space": "physical_mm" if args.physical_scb_mapping else "legacy_voxel_index",
-            "cart_surface_split_mode": ("v16_fc_eq11or_plus_contact_closing_restricted_outer" if args.fc_contact_augment_inner
-                                        else "v7_eq11or_closing_restricted_outer" if args.cart_surface_finetune
-                                        else "legacy_and_complement"),
+            "pipeline": "CartiMorph-Python-CUDA",
+            "precision_mode": "fp64_gpu",
+            "scb_nn_mapping_space": "voxel_index",
+            "cart_surface_split_mode": "fc_eq11or_plus_contact_closing_restricted_outer",
             "surface_closing_iterations": int(args.surface_closing_iterations),
-            "metric_inner_surface_mode": ("native_cartilage_iC_rebased_correspondence" if args.compat_native_ic_map
-                                          else "matlab_native_cartilage_iC" if args.matlab_native_ic
-                                          else "rebased_compatibility_iC"),
-            "fcl_geometry_mode": (
-                "independent_native_cAB_tAB_rebased_correspondence" if args.compat_native_ic_map
-                else "matlab_independent_cAB_tAB_difference_no_observed_union" if args.matlab_native_ic
-                else "paper_reconstructed_tAB_no_observed_union" if args.paper_fcl_geometry
-                else "legacy_force_iC_into_tAB"
-            ),
-            "scb_surface_closing_mode": "balanced_dilation_erosion" if args.balanced_scb_closing else "legacy_erosion_plus4",
-            "scb_seed_mode": ("v15_constrained_overlap_interface_observed_iC" if args.constrained_interface_scb_seed
-                              else "v14_overlap_bone_interface_voxels" if args.overlap_interface_scb_seed
-                              else "v13_observed_iC_intersect_prior_surface" if args.interface_scb_seed
-                              else "legacy_overlap_voxels_to_nearest_bone"),
+            "metric_inner_surface_mode": "rebased_compatibility_iC",
+            "fcl_geometry_mode": "paper_reconstructed_tAB_no_observed_union",
+            "scb_surface_closing_mode": "balanced_dilation_erosion",
+            "scb_seed_mode": "constrained_overlap_interface_observed_iC",
             "surface_debug_enabled": bool(args.debug_surfaces),
             "stage_roi_debug_enabled": bool(args.stage_roi_debug),
-            "fc_contact_augment_inner_enabled": bool(args.fc_contact_augment_inner),
-            "diagnostic_mode": "v12_reconstruction_stage_roi" if args.stage_roi_debug else "none",
+            "fc_contact_augment_inner_enabled": True,
+            "diagnostic_mode": "reconstruction_stage_roi" if args.stage_roi_debug else "none",
             "metric_definitions": {
                 "FCL": "100 * dAB / tAB, percent",
                 "Mean Thickness": "mean cartilage thickness over final tAB vertices; denuded/uncovered tAB vertices receive zero, mm",

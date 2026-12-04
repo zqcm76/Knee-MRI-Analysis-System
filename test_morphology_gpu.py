@@ -164,13 +164,7 @@ def test_stage_roi_debug_does_not_change_scb_geometry():
 
 
 def test_interface_scb_seed_is_subset_of_observed_rebased_interface():
-    """v13 invariant: Eq.22 seed cannot start outside observed iC coverage.
-
-    The old source-voxel -> global bone NN mapper could create already-denuded
-    seed faces on folded bone geometry.  v13 constructs the candidate seed as
-    an exact face-space intersection of rebased observed iC and warped-prior
-    support, so every seed face must be an observed-interface face.
-    """
+    """Invariant: face-space intersection seed stays within observed iC coverage."""
     shape = (30, 36, 24)
     vox = np.array([0.365, 0.365, 0.7], dtype=float)
     bone = np.zeros(shape, bool); bone[4:26, 5:31, 10:18] = True
@@ -192,12 +186,11 @@ def test_interface_scb_seed_is_subset_of_observed_rebased_interface():
     seed_keys = {tuple(x) for x in np.sort(seed, axis=1)}
     rebased_keys = {tuple(x) for x in np.sort(rebased, axis=1)}
     assert seed_keys.issubset(rebased_keys)
-    assert dbg["scb_seed_mode"] == "v13_observed_iC_intersect_prior_surface"
-
+    assert dbg["scb_seed_mode"] == "observed_iC_intersect_prior_surface"
 
 
 def test_overlap_interface_scb_seed_uses_bone_facing_overlap_only():
-    """v14: Eq.22 source is the overlap/bone interface, not all overlap voxels."""
+    """Seed source uses only the bone-facing overlap interface, not all overlap voxels."""
     shape = (30, 36, 24)
     vox = np.array([0.365, 0.365, 0.7], dtype=float)
     bone = np.zeros(shape, bool); bone[4:26, 5:31, 10:18] = True
@@ -214,7 +207,7 @@ def test_overlap_interface_scb_seed_uses_bone_facing_overlap_only():
         debug_info=dbg, paper_fcl_geometry=True, balanced_scb_closing=True,
         stage_roi_debug=True, overlap_interface_scb_seed=True,
     )
-    assert dbg["scb_seed_mode"] == "v14_overlap_bone_interface_voxels"
+    assert dbg["scb_seed_mode"] == "overlap_bone_interface_voxels"
     assert 0 < dbg["overlap_interface_subs_count"] < dbg["cart_prior_overlap_voxels"]
     assert dbg["overlap_interface_mapped_bone_vertices"] > 0
     assert dbg["seed_surface_faces"] > 0
@@ -225,12 +218,12 @@ def test_overlap_interface_scb_seed_uses_bone_facing_overlap_only():
 
 
 def test_constrained_interface_scb_seed_blocks_folded_bone_cross_sheet_mapping():
-    """v15: overlap-interface correspondence is local to observed rebased iC.
+    """Overlap-interface correspondence stays local to observed rebased iC.
 
     Two nearby folded bone sheets reproduce the failure mode seen in the femoral
-    condyles: v14's global nearest-bone search sends many valid cartilage-interface
-    voxels to the wrong sheet.  v15 searches only the observed-iC bone domain, keeps
-    the voxel closing/component logic, then clamps faces back to observed iC.
+    condyles: an unconstrained global nearest-bone search sends valid cartilage-
+    interface voxels to the wrong sheet. Constraining the search to the observed
+    iC bone domain and clamping back to observed iC prevents cross-sheet leakage.
     """
     shape = (40, 50, 32)
     vox = np.array([0.365, 0.365, 0.7], dtype=float)
@@ -268,7 +261,7 @@ def test_constrained_interface_scb_seed_blocks_folded_bone_cross_sheet_mapping()
     )
 
     assert dbg14["seed_observed_support_fraction_area"] < 0.5
-    assert dbg15["scb_seed_mode"] == "v15_constrained_overlap_interface_observed_iC"
+    assert dbg15["scb_seed_mode"] == "constrained_overlap_interface_observed_iC"
     assert dbg15["seed_observed_support_fraction_area"] == 1.0
     assert dbg15["seed_rebased_coverage_fraction_area"] > 0.9
     assert dbg15["seed_area_removed_by_observed_clamp_mm2"] > 0.0
@@ -281,7 +274,7 @@ def test_constrained_interface_scb_seed_blocks_folded_bone_cross_sheet_mapping()
 
 
 def test_batch_seed_flags_are_declared_in_process_case():
-    """Regression for v14 batch NameError / candidate-flag propagation."""
+    """Ensure batch_morphology.process_case accepts seed configuration arguments."""
     import inspect
     import batch_morphology as bm
     params = inspect.signature(bm.process_case).parameters
@@ -290,8 +283,8 @@ def test_batch_seed_flags_are_declared_in_process_case():
 
 
 
-def test_v16_contact_augmentation_recovers_half_voxel_fc_faces():
-    """v16 keeps Eq.11 OR and adds only contact faces missed by rounded row matching."""
+def test_fc_contact_augmentation_recovers_half_voxel_fc_faces():
+    """FC contact augmentation retains Eq.11 OR faces and recovers missed half-voxel contact faces."""
     import morphology_gpu as mg
     shape = (36, 44, 28)
     vox = np.array([0.365, 0.365, 0.7], dtype=float)
@@ -330,5 +323,5 @@ if __name__ == "__main__":
     test_overlap_interface_scb_seed_uses_bone_facing_overlap_only()
     test_constrained_interface_scb_seed_blocks_folded_bone_cross_sheet_mapping()
     test_batch_seed_flags_are_declared_in_process_case()
-    test_v16_contact_augmentation_recovers_half_voxel_fc_faces()
+    test_fc_contact_augmentation_recovers_half_voxel_fc_faces()
     print("all tests passed")

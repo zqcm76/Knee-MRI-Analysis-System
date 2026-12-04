@@ -402,7 +402,7 @@ def main() -> int:
         help="Python MorphQuant filename inside each case directory",
     )
     ap.add_argument(
-        "--out", type=Path, default=Path("human_fcl_v16/paper_phr")
+        "--out", type=Path, default=Path("validation_out/paper_phr")
     )
     ap.add_argument(
         "--tolerances",
@@ -538,9 +538,9 @@ def main() -> int:
         ]
 
         scope_method_records = [
-            ("COMMON16_PAIRED", "PYTHON_V16", common_paired, "python_fcl_percent"),
+            ("COMMON16_PAIRED", "PYTHON", common_paired, "python_fcl_percent"),
             ("COMMON16_PAIRED", "CHONDROMETRICS", common_paired, "chondrometrics_fcl_percent"),
-            ("ALL20_PYTHON", "PYTHON_V16", all20_py, "python_fcl_percent"),
+            ("ALL20_PYTHON", "PYTHON", all20_py, "python_fcl_percent"),
         ]
 
         for scope, method, rows, pred_col in scope_method_records:
@@ -629,7 +629,7 @@ def main() -> int:
         common_py = next(
             r for r in curve_rows
             if r["scope"] == "COMMON16_PAIRED"
-            and r["method"] == "PYTHON_V16"
+            and r["method"] == "PYTHON"
             and r["rater"] == rname
             and r["tolerance_pp"] == 10.0
         )
@@ -643,7 +643,7 @@ def main() -> int:
         all20 = next(
             r for r in curve_rows
             if r["scope"] == "ALL20_PYTHON"
-            and r["method"] == "PYTHON_V16"
+            and r["method"] == "PYTHON"
             and r["rater"] == rname
             and r["tolerance_pp"] == 10.0
         )
@@ -696,7 +696,7 @@ def main() -> int:
     for r in rater_summary:
         lines += [
             f"{r['rater']}: n={r['common16_n']}",
-            f"  Python v16 pHR@10%        = {fmt(r['python_common16_pHR_at10'],4)}",
+            f"  Python pHR@10%            = {fmt(r['python_common16_pHR_at10'],4)}",
             f"  Chondrometrics pHR@10%    = {fmt(r['chondrometrics_common16_pHR_at10'],4)}",
             f"  Python - Chondrometrics   = {fmt(r['python_minus_chondro_pHR_at10'],4)}",
         ]
@@ -704,7 +704,7 @@ def main() -> int:
     lines += [
         "",
         "3-RATER ARITHMETIC MEAN @10%",
-        f"  Python v16 COMMON16       = {fmt(mean_common_py,4)}",
+        f"  Python COMMON16           = {fmt(mean_common_py,4)}",
         f"  Chondrometrics COMMON16   = {fmt(mean_common_ch,4)}",
         f"  Difference                = {fmt(mean_common_py - mean_common_ch,4)}",
         "",

@@ -1,40 +1,39 @@
-# CartiMorph v16-final — Python/CUDA 膝关节软骨形态学分析
+# 膝关节 MRI 全流程定量分析系统 — 分割、配准与 20 亚区软骨形态学
 
-这是一个基于 **Python / CUDA** 的 CartiMorph 膝关节软骨形态学研究实现，结合 **uniGradICON** 完成健康模板到受试者的配准，并使用已经冻结的 **v16-final** 形态学配置进行定量分析。
+[![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-blue.svg)](https://www.python.org/)
+[![PyTorch CUDA](https://img.shields.io/badge/PyTorch-CUDA-ee4c2c.svg)](https://pytorch.org/)
+[![License: CC BY-NC 4.0](https://img.shields.io/badge/License-CC%20BY--NC%204.0-lightgrey.svg)](LICENSE)
 
-该流程以受试者组织分割结果和配准后的健康模板分割结果为输入，计算：
+[English](README.md) | **简体中文**
 
-- 全层软骨缺损（Full-thickness Cartilage Loss, **FCL**，%）
-- 平均软骨厚度（**mm**）
-- 软骨覆盖的软骨下骨表面积（**cAB，mm²**）
-- 软骨体积（**mm³**）
-- 基于规则的 **20 个软骨亚区** 定量
-- 用于与 Chondrometrics/POMA 比较的 compartment-level 输出
+本项目是一个面向 3D-DESS 膝关节 MRI 的端到端 **Python / CUDA** 科研定量分析系统，涵盖 **nnU-Net v2 自动分割**（支持 `2d`、`3d_fullres`、`3d_cascade_fullres` 及概率集成）、**骨骼驱动的 uniGradICON 健康模板配准**，以及 **GPU 加速的 CartiMorph 风格 20 亚区软骨形态学测量**。
 
-> **仅限科研使用。** 本软件不是医疗器械，不应直接用于临床诊断、治疗决策或患者管理。
+> **免责声明：** 本软件仅限科研使用，并非医疗器械，不得直接用于临床诊断、治疗决策或患者管理。
 
 ---
 
-## 项目状态
+## 全流程概览
 
-本仓库发布的是已经冻结的 **v16-final morphology pipeline**。
+```mermaid
+flowchart LR
+    A["受试者 3D-DESS MRI"] --> B["1. 自动分割<br/>nnU-Net v2 (-f all)<br/>2D / 3D / 3D Cascade + Ensemble"]
+    B --> C["6 类膝关节掩膜<br/>（股骨/股骨软骨/胫骨/内外侧胫骨软骨）"]
+    T["健康 KL=0 模板<br/>build_kl0_template.py"] --> D["2. 骨骼驱动配准<br/>register_unigradicon.py<br/>（仅股骨+胫骨 ROI）"]
+    A --> D
+    C --> D
+    D --> E["配准模板分割<br/>+ 骨骼配准 QC"]
+    C --> F["3. GPU 20 亚区形态学计算<br/>morphology_gpu.py"]
+    E --> F
+    F --> G["MorphQuant.csv (20 ROI × 4)<br/>MorphQuant_Compartments.csv<br/>FCL_Areas.csv"]
+```
 
-v5–v15 中用于算法调试和 A/B 实验的历史几何模式不再属于最终推荐工作流。正常运行时，v16-final 固定采用以下配置：
+### 核心特性
 
-- `--cart-surface-finetune`
-- `--paper-fcl-geometry`
-- `--balanced-scb-closing`
-- `--constrained-interface-scb-seed`
-- `--fc-contact-augment-inner`
-
-v16-final 保留的主要实现原则包括：
-
-- 体积使用真实物理体素体积 `sx * sy * sz`
-- FCL 使用 `0–100%` 百分比尺度
-- 保留 CartiMorph 风格的 20 ROI 顺序
-- 重建的总软骨下骨面积 `tAB` 不依赖当前观测到的 cartilage coverage
-- 在平均厚度计算中，denuded / uncovered 的 tAB 顶点按 0 厚度计入
-- 保留经过验证的最终 SCB seed、closing 和 FC contact augmentation 逻辑
+- **全流程纯 Python / CUDA**：从原始 3D-DESS NIfTI 图像直达 20 亚区骨关节炎（OA）定量指标，彻底摆脱 MATLAB 环境依赖。
+- **灵活的 nnU-Net v2 命令行分割（`segment_nnunet.py`）**：直接调用 `nnUNetv2_predict` 与 `nnUNetv2_ensemble`，支持 **`2d`**、**`3d_fullres`**、**`3d_cascade_fullres`**（默认 `-f all`），并在多模型集成时逐例清理临时概率 `.npz` 文件以节省磁盘空间。
+- **纯骨骼驱动的非刚性配准（`build_kl0_template.py`、`register_unigradicon.py`）**：支持基于 `KL=0` 正常人群迭代构建左右侧健康模板；配准形变**仅由股骨（`1`）和胫骨（`3`）骨骼区域（按物理毫米膨胀）驱动**，软骨绝不参与形变优化，避免病灶处的软骨变薄或裸露缺损被“配平”。
+- **GPU 加速 20 亚区形态学计算（`morphology_gpu.py`、`batch_morphology.py`）**：按解剖规则自动划分 20 个软骨亚区，在 CUDA 上计算全层软骨缺损（**FCL**）、平均厚度、覆盖面积（**cAB**）与物理体积，并直接输出 `MTC`、`cMFC`、`LTC`、`cLFC` 间室级汇总。
+- **经三位人工评分者验证**：在 79 例 OAIZIB-CM 膝关节上，10% 容差下的论文式三评分者平均伪命中率（pHR）达 **0.908**，二次加权 Kappa（QWK）达 **0.819**。
 
 ---
 
@@ -42,301 +41,188 @@ v16-final 保留的主要实现原则包括：
 
 ```text
 .
-├── morphology_gpu.py
-├── batch_morphology.py
-├── register_unigradicon.py
-├── test_morphology_gpu.py
-├── requirements.txt
+├── segment_nnunet.py                # nnU-Net v2 命令行推理（2d / 3d_fullres / 3d_cascade_fullres）与集成
+├── build_kl0_template.py            # 基于骨骼驱动 uniGradICON 的 KL=0 健康模板构建脚本
+├── register_unigradicon.py          # 骨骼驱动 uniGradICON 模板到受试者配准与自动 QC
+├── morphology_gpu.py                # GPU 加速 20 亚区软骨形态学与 FCL 核心计算引擎
+├── batch_morphology.py              # 批量配准 + 形态学计算入口
+├── test_morphology_gpu.py           # 合成数据与核心几何回归测试
+├── requirements.txt                 # Python 依赖列表
 ├── validation/
-│   ├── compare_chondrometrics.py
-│   └── compare_fcl_paper_phr.py
-└── docs/
-    └── V16_FINAL_VALIDATION.txt
+│   ├── compare_chondrometrics.py    # 与 Chondrometrics/POMA 外部指标对照脚本
+│   └── compare_fcl_paper_phr.py     # 论文式多评分者 FCL pHR 验证脚本
+├── docs/
+│   └── VALIDATION.md                # 定量验证汇总报告
+├── LICENSE                          # CC BY-NC 4.0 许可证
+└── README.md                        # 英文文档
 ```
-
-建议 GitHub 仓库只发布：
-
-- 核心代码
-- 测试代码
-- 验证脚本
-- 文档
-- 聚合后的验证统计
-
-MRI、病例级 segmentation、registration 输出、人工评分表、POMA/Chondrometrics 原始表格和逐病例结果应根据各自的数据使用协议单独获取或生成。
 
 ---
 
-## 环境要求
+## 环境安装
 
-推荐环境：
+### 运行要求
 
 - Python **3.10+**
-- NVIDIA CUDA GPU
+- NVIDIA CUDA GPU（建议 6 GB 及以上显存）
 - 支持 CUDA 的 PyTorch
-- `uniGradICON`
-- NumPy / SciPy / scikit-image / nibabel / matplotlib
+- `nnunetv2`（提供 `nnUNetv2_predict`、`nnUNetv2_ensemble`）
+- `unigradicon`（提供 `unigradicon-register`、`unigradicon-warp`）
 
-创建虚拟环境：
+### 安装步骤
 
 ```bash
+git clone https://github.com/zqcm76/Knee-MRI-Analysis-System.git
+cd Knee-MRI-Analysis-System
+
 python -m venv .venv
-```
-
-Linux / macOS：
-
-```bash
-source .venv/bin/activate
-```
-
-Windows：
-
-```bat
-.venv\Scripts\activate
-```
-
-安装依赖：
-
-```bash
+source .venv/bin/activate          # Windows: .venv\Scripts\activate
 python -m pip install --upgrade pip
 pip install -r requirements.txt
 ```
 
-主要依赖：
+> 如需匹配本机 CUDA 版本，请先从 [pytorch.org](https://pytorch.org/get-started/locally/) 安装对应 CUDA 版本的 PyTorch，再执行 `pip install -r requirements.txt`。
 
-```text
-numpy
-scipy
-scikit-image
-torch
-nibabel
-unigradicon
-matplotlib
+验证命令行工具可用：
+
+```bash
+nnUNetv2_predict --help
+unigradicon-register --help
+unigradicon-warp --help
 ```
-
-如果默认安装的 PyTorch 不支持你的 CUDA 环境，请根据本机 CUDA 版本安装对应的 PyTorch build。
 
 ---
 
-## 默认 segmentation 标签
+## 输入规范与标签约定
 
-默认组织标签如下：
+nnU-Net v2 分割输出与健康模板分割默认采用以下 6 类 OAIZIB-CM 标签约定：
 
-| Label | 组织 |
+| 标签值 | 解剖结构 |
 |---:|---|
-| 0 | Background |
-| 1 | Femur |
-| 2 | Femoral cartilage |
-| 3 | Tibia |
-| 4 | Medial tibial cartilage |
-| 5 | Lateral tibial cartilage |
+| `0` | 背景（Background） |
+| `1` | 股骨（Femur） |
+| `2` | 股骨软骨（Femoral cartilage, FC） |
+| `3` | 胫骨（Tibia） |
+| `4` | 内侧胫骨软骨（Medial tibial cartilage, MTC） |
+| `5` | 外侧胫骨软骨（Lateral tibial cartilage, LTC） |
 
-如有需要，可以通过 `morphology_gpu.py` 的命令行参数修改标签定义。
+如需使用自定义标签值，可通过 `morphology_gpu.py` 的命令行参数（`--femur-label`、`--fc-label`、`--tibia-label`、`--mtc-label`、`--ltc-label`）覆盖。要求受试者 MRI 与分割掩膜具有一致的体素尺寸和仿射矩阵（affine）。
 
----
+### 20 个软骨亚区（ROI）
 
-## 20 个 ROI 的固定顺序
+输出顺序遵循标准 CartiMorph 20 亚区定义：
 
-```text
-aMFC ecMFC ccMFC icMFC pMFC
-aLFC ecLFC ccLFC icLFC pLFC
-aMTC eMTC pMTC iMTC cMTC
-aLTC eLTC pLTC iLTC cLTC
-```
-
-其中：
-
-- MFC：medial femoral cartilage
-- LFC：lateral femoral cartilage
-- MTC：medial tibial cartilage
-- LTC：lateral tibial cartilage
+| 间室 | 亚区名称（按输出顺序） |
+|---|---|
+| **内侧股骨软骨（MFC）** | `aMFC`, `ecMFC`, `ccMFC`, `icMFC`, `pMFC` |
+| **外侧股骨软骨（LFC）** | `aLFC`, `ecLFC`, `ccLFC`, `icLFC`, `pLFC` |
+| **内侧胫骨软骨（MTC）** | `aMTC`, `eMTC`, `pMTC`, `iMTC`, `cMTC` |
+| **外侧胫骨软骨（LTC）** | `aLTC`, `eLTC`, `pLTC`, `iLTC`, `cLTC` |
 
 ---
 
-## 输出指标
+## 使用方法
 
-v16-final 对每个 ROI 固定输出 4 个主要指标。
+### 第一步：膝关节 MRI 分割（nnU-Net v2）
 
-### 1. FCL（%）
+按 nnU-Net v2 标准配置环境变量（`nnUNet_raw`、`nnUNet_preprocessed`、`nnUNet_results`），并将单模态 3D-DESS 输入命名为 `<case_id>_0000.nii.gz` 放入 `/path/to/images`。
 
-全层软骨缺损比例：
+#### 方式 A：直接使用 `nnUNetv2_predict` 命令行推理（`-f all`）
 
-```text
-FCL = 100 × dAB / tAB
+```bash
+# 2D 模型
+nnUNetv2_predict -i /path/to/images -o /path/to/pred_2d -d 1 -c 2d -f all
+
+# 3D Full-Resolution 模型
+nnUNetv2_predict -i /path/to/images -o /path/to/pred_3d -d 1 -c 3d_fullres -f all
+
+# 3D Cascade Full-Resolution 模型（需先运行第一阶段 3d_lowres）
+nnUNetv2_predict -i /path/to/images -o /path/to/pred_3d_lowres -d 1 -c 3d_lowres -f all
+nnUNetv2_predict -i /path/to/images -o /path/to/pred_3d_cascade -d 1 -c 3d_cascade_fullres -f all \
+  -prev_stage_predictions /path/to/pred_3d_lowres
 ```
 
-其中：
+如需做多配置概率集成，在各 `nnUNetv2_predict` 命令后加上 `--save_probabilities`，再执行：
 
-- `tAB`：total subchondral bone area
-- `cAB`：cartilage-covered subchondral bone area
-- `dAB`：denuded subchondral bone area
-
-并满足：
-
-```text
-dAB = tAB - cAB
+```bash
+nnUNetv2_ensemble -i /path/to/pred_2d /path/to/pred_3d -o /path/to/pred_ensemble -np 1
 ```
+
+#### 方式 B：使用封装脚本 `segment_nnunet.py`
+
+`segment_nnunet.py` 直接调用上述 nnU-Net v2 官方命令，支持单配置推理与逐病例概率集成（集成完成后自动删除临时 `.npz` 概率图，避免磁盘爆满），并可为 `3d_cascade_fullres` 自动衔接 `3d_lowres`：
+
+```bash
+# 单配置推理（可选 2d / 3d_fullres / 3d_cascade_fullres）
+python segment_nnunet.py \
+  -i /path/to/images \
+  -o /path/to/pred_3d \
+  -d 1 -c 3d_fullres -f all
+
+# 多配置逐例概率集成（例如 2D + 3D fullres + 3D cascade）
+python segment_nnunet.py \
+  -i /path/to/images \
+  -o /path/to/pred_ensemble \
+  -d 1 -c 2d 3d_fullres 3d_cascade_fullres -f all \
+  --ensemble --keep-individual
+```
+
+传入 `--dry-run` 可仅打印实际执行的 nnU-Net 命令行而不运行推理。
 
 ---
 
-### 2. Mean Thickness（mm）
+### 第二步：健康模板构建与骨骼驱动配准
 
-平均软骨厚度在最终 `tAB` domain 上计算。
+#### 构建健康（`KL=0`）模板（可选，一次性执行）
 
-对于没有 cartilage coverage 的 denuded / uncovered tAB 顶点：
+准备包含 `id,image,seg,kl,knee_side` 的 CSV 清单，分别构建右膝和左膝模板：
 
-```text
-thickness = 0
+```bash
+python build_kl0_template.py \
+  --manifest manifests/train.csv \
+  --knee-side right \
+  --out-dir templates/KL0_R \
+  --iterations 2 \
+  --bone-dilation-mm 4.0
 ```
 
-因此最终平均厚度反映整个目标软骨下骨区域，而不是只统计仍然存在软骨的区域。
+完成后输出 `KL0_template_dess.nii.gz`、`KL0_template_seg.nii.gz` 及每轮迭代的配准 QC 表。
+
+#### 单病例模板到受试者配准
+
+```bash
+python register_unigradicon.py \
+  --fixed-image /path/to/subject_dess.nii.gz \
+  --fixed-seg /path/to/subject_seg.nii.gz \
+  --template-image templates/KL0_R/KL0_template_dess.nii.gz \
+  --template-seg templates/KL0_R/KL0_template_seg.nii.gz \
+  --out-dir /path/to/case_out \
+  --bone-dilation-mm 4.0 \
+  --io-iterations None
+```
+
+运行后输出 `warped_template_seg.nii.gz`、`template_to_subject.hdf5` 及骨骼配准质控文件 `registration_qc.json`。追加 `--run-morphology --knee-side right` 可在配准完成后直接执行形态学计算。
 
 ---
 
-### 3. Surface Area（mm²）
+### 第三步：GPU 20 亚区软骨形态学计算
 
-主输出中的 Surface Area 定义为：
-
-```text
-cAB
-```
-
-即被软骨覆盖的软骨下骨表面积。
-
----
-
-### 4. Volume（mm³）
-
-软骨物理体积按照：
-
-```text
-cartilage voxel count × sx × sy × sz
-```
-
-计算。
-
-这里使用真实的物理体素体积，而不是 voxel spacing 的向量范数。
-
----
-
-## 单病例运行
-
-如果已经完成模板配准，并获得：
-
-```text
-warped_template_seg.nii.gz
-```
-
-可直接运行：
+#### 单病例计算
 
 ```bash
 python morphology_gpu.py \
   --seg /path/to/subject_seg.nii.gz \
-  --registration /path/to/warped_template_seg.nii.gz \
+  --registration /path/to/case_out/warped_template_seg.nii.gz \
   --knee-side right \
-  --output /path/to/results/MorphQuant.csv \
-  --save-meta-json /path/to/results/MorphQuant_meta.json
+  --output /path/to/case_out/MorphQuant.csv \
+  --save-meta-json /path/to/case_out/MorphQuant_meta.json
 ```
 
-Windows 示例：
+> 默认要求 CUDA 运行；`--allow-cpu-fallback` 仅用于无 GPU 环境的调试测试。
 
-```bat
-python morphology_gpu.py ^
-  --seg D:\data\subject_seg.nii.gz ^
-  --registration D:\data\warped_template_seg.nii.gz ^
-  --knee-side right ^
-  --output D:\results\MorphQuant.csv ^
-  --save-meta-json D:\results\MorphQuant_meta.json
-```
+#### 批量配准 + 形态学计算
 
-v16-final 会在内部固定最终 morphology 配置，因此正常使用时不需要手工再指定 v5–v16 的实验性参数。
-
-默认推荐 CUDA 运行。
-
-`--allow-cpu-fallback` 主要用于调试和测试，不建议用于正式大规模处理。
-
----
-
-## 单病例输出文件
-
-正常运行后，每个病例目录会产生：
-
-```text
-MorphQuant.csv
-MorphQuant_Compartments.csv
-FCL_Areas.csv
-MorphQuant_meta.json
-```
-
-### `MorphQuant.csv`
-
-包含：
-
-```text
-20 ROI × 4 primary metrics
-```
-
-即：
-
-- FCL
-- Mean Thickness
-- Surface Area
-- Volume
-
----
-
-### `MorphQuant_Compartments.csv`
-
-用于和 Chondrometrics/POMA 做 compartment-level 对比。
-
-当前输出：
-
-```text
-MTC
-cMFC
-LTC
-cLFC
-```
-
-这些指标是在对应的 union domain 上直接重新计算，而不是把多个存在重叠关系的 ROI 简单求和或平均。
-
----
-
-### `FCL_Areas.csv`
-
-用于 FCL 审计和方法学检查，包含每个 ROI 的：
-
-```text
-tAB
-cAB
-dAB
-FCL
-```
-
----
-
-### `MorphQuant_meta.json`
-
-保存运行元数据，例如：
-
-- voxel size
-- knee side
-- v16-final morphology mode
-- 指标定义
-- 运行参数
-
----
-
-## 批量运行
-
-`batch_morphology.py` 使用 manifest CSV。
-
-推荐格式：
-
-```text
-id,image,seg,knee_side
-```
-
-例如：
+准备包含 `id,image,seg,knee_side` 四列的 manifest CSV：
 
 ```csv
 id,image,seg,knee_side
@@ -344,38 +230,7 @@ case001,/data/case001_dess.nii.gz,/data/case001_seg.nii.gz,right
 case002,/data/case002_dess.nii.gz,/data/case002_seg.nii.gz,left
 ```
 
----
-
-### 已经有 registration，只重新计算 morphology
-
-```bash
-python batch_morphology.py \
-  --manifest manifests/cmtest.csv \
-  --output-root registrations \
-  --only-morphology
-```
-
-Windows：
-
-```bat
-python batch_morphology.py ^
-  --manifest manifests\cmtest.csv ^
-  --output-root registrations ^
-  --only-morphology
-```
-
----
-
-### 如果缺少 registration，则自动执行模板配准
-
-```bash
-python batch_morphology.py \
-  --manifest manifests/cmtest.csv \
-  --template-root templates \
-  --output-root registrations
-```
-
-模板推荐结构：
+模板目录结构：
 
 ```text
 templates/
@@ -387,313 +242,157 @@ templates/
     └── KL0_template_seg.nii.gz
 ```
 
-模板到受试者的配准由：
+执行批量配准与形态学定量（若已有 `warped_template_seg.nii.gz` 将自动复用，加 `--force-registration` 可强制重新配准）：
 
-```text
-register_unigradicon.py
+```bash
+python batch_morphology.py \
+  --manifest manifests/cases.csv \
+  --template-root templates \
+  --output-root registrations
 ```
 
-负责调用官方 uniGradICON 工作流。
+若已完成配准、仅重算形态学指标：
+
+```bash
+python batch_morphology.py \
+  --manifest manifests/cases.csv \
+  --output-root registrations \
+  --only-morphology
+```
 
 ---
 
-## 代码测试
+## 输出指标与文件说明
 
-建议发布前至少运行：
+每个亚区输出 4 项核心定量指标：
+
+| 指标 | 单位 | 定义 |
+|---|---|---|
+| **FCL** | `%` | 全层软骨缺损比例：`100 × dAB / tAB`，其中 `tAB` 为重建的软骨下骨总面积，`dAB = tAB - cAB` 为裸露骨面积。 |
+| **Mean Thickness** | `mm` | 在完整重建的 `tAB` 表面域上计算的平均软骨厚度；无软骨覆盖的裸露 `tAB` 顶点按 `0 mm` 计入。 |
+| **Surface Area** | `mm²` | 被软骨覆盖的软骨下骨表面积（`cAB`）。 |
+| **Volume** | `mm³` | 软骨物理体积：`体素数量 × sx × sy × sz`。 |
+
+单病例输出文件：
+
+- `MorphQuant.csv` — `4 项指标 × 20 亚区` 主结果表。
+- `MorphQuant_Compartments.csv` — `MTC`、`cMFC`、`LTC`、`cLFC` 间室级定量结果（在合并后的间室表面域上直接计算，避免重叠亚区简单累加误差）。
+- `FCL_Areas.csv` — 各亚区 `tAB`、`cAB`、`dAB`、`FCL` 面积审计明细。
+- `MorphQuant_meta.json` — 运行元数据（体素间距、左右侧、计算设备、指标定义等，传入 `--save-meta-json` 时生成）。
+- `registration_qc.json` — 股骨/胫骨配准 Dice、ASSD (mm)、HD95 (mm) 及质控状态。
+
+---
+
+## 测试与验证结果
+
+### 语法检查与单元测试
 
 ```bash
 python -m py_compile \
+  segment_nnunet.py \
+  build_kl0_template.py \
+  register_unigradicon.py \
   morphology_gpu.py \
   batch_morphology.py \
-  register_unigradicon.py \
+  test_morphology_gpu.py \
   validation/compare_chondrometrics.py \
-  validation/compare_fcl_paper_phr.py \
-  test_morphology_gpu.py
-```
+  validation/compare_fcl_paper_phr.py
 
-然后执行：
-
-```bash
 python test_morphology_gpu.py
 ```
 
-v16-final 冻结版本的记录中，上述核心测试均通过。
+### 定量验证（79 例 OAIZIB-CM 膝关节）
 
----
+在 79 例数据上分别对照三位独立人工评分者（`0–10` 级评分，20 亚区）及独立软件 Chondrometrics/POMA 进行评估，完整记录见 [docs/VALIDATION.md](docs/VALIDATION.md)。
 
-## v16-final 验证结果
-
-### 79 例人工 FCL 验证
-
-使用 20 ROI 和三位人工评分者进行验证后，median-human grade 结果为：
-
-| 指标 | v16-final |
+| 人工 FCL 验证（ALL20，中位评分） | 结果 |
 |---|---:|
-| Exact grade agreement | 76.3% |
-| ±1 grade | 94.4% |
-| ±2 grades | 98.4% |
-| MAE | 0.3215 grades |
-| Spearman | 0.534 |
-| QWK | 0.819 |
+| 精确分级一致率 | **76.3%** |
+| ±1 级以内一致率 | **94.4%** |
+| ±2 级以内一致率 | **98.4%** |
+| 平均绝对误差 MAE | **0.32 级** |
+| 二次加权 Kappa（QWK） | **0.819** |
 
----
+**10% 容差论文式伪命中率（pHR，三位评分者独立评估）：**
 
-## Paper-style pseudo hit rate（pHR）
+| 评分者 | COMMON16 配对（本系统） | COMMON16 配对（Chondrometrics） | ALL20（本系统） |
+|---|---:|---:|---:|
+| Rater 1 | 0.9011 | 0.7136 | 0.8987 |
+| Rater 2 | 0.9074 | 0.6994 | 0.9234 |
+| Rater 3 | 0.8900 | 0.7057 | 0.9032 |
+| **三评分者均值** | **0.8995** | **0.7062** | **0.9084** |
 
-为了尽量复现 CartiMorph 论文中的 FCL 验证方法：
+*（CartiMorph 原论文报告的 10% 容差 pHR 约为 0.85。）*
 
-- 三位人工 rater 分别独立作为 ground truth
-- 人工 grade `0–10` 转换为：
+**与 Chondrometrics/POMA 外部对照（4 个聚合间室，`n = 316`，无经验缩放）：**
 
-```text
-grade × 10%
-```
+| 指标 | Pearson *r* | Spearman *ρ* | CCC |
+|---|---:|---:|---:|
+| **软骨体积 Volume (mm³)** | 0.858 | 0.811 | 0.830 |
+| **平均厚度 Mean Thickness (mm)** | 0.792 | 0.787 | 0.264 |
+| **覆盖面积 cAB (mm²)** | 0.646 | 0.651 | 0.445 |
+| **全层缺损 FCL (%)** | 0.573 | 0.347 | 0.291 |
 
-- 在 tolerance `R` 下，如果：
-
-```text
-|algorithm FCL - human FCL| <= R
-```
-
-则记为 hit。
-
----
-
-### COMMON16_PAIRED，pHR @ 10%
-
-| Rater | Python v16 | Chondrometrics |
-|---|---:|---:|
-| Rater 1 | 0.9011 | 0.7136 |
-| Rater 2 | 0.9074 | 0.6994 |
-| Rater 3 | 0.8900 | 0.7057 |
-| **3-rater mean** | **0.8995** | **0.7062** |
-
----
-
-### ALL20 Python-only，pHR @ 10%
-
-| Rater | Python v16 |
-|---|---:|
-| Rater 1 | 0.8987 |
-| Rater 2 | 0.9234 |
-| Rater 3 | 0.9032 |
-| **3-rater mean** | **0.9084** |
-
-CartiMorph 原论文报告的 10% tolerance pHR 约为：
-
-```text
-0.85
-```
-
-完整冻结验证摘要请查看：
-
-```text
-docs/V16_FINAL_VALIDATION.txt
-```
-
----
-
-## 已知局限
-
-v16-final 仍保留一个已知问题：
-
-> 在部分 severe disease 病例中，FCL severity 可能存在向低值压缩的现象。
-
-在开发过程中已经测试过多种修改，包括：
-
-- tAB reconstruction 调整
-- SCB seed 调整
-- closing 调整
-- FC augmentation
-- inner-surface reconstruction
-- projection / rebase 检查
-- thickness threshold post-processing
-
-部分修改虽然能提高 severe FCL，但同时会明显破坏正常区域或 human-zero 病例的 specificity。
-
-因此最终没有为了少数 severe outlier 引入新的 v17 morphology rule，而是将该现象作为当前实现的 limitation 保留和报告。
-
----
-
-## 与 Chondrometrics/POMA 比较
-
-如果本地拥有合法获得的 Chondrometrics/POMA 数据，可以运行：
+#### 复现验证脚本
 
 ```bash
 python validation/compare_chondrometrics.py \
   --root registrations \
   --chondrometrics /path/to/Chondrometrics_AllMetrics_with_CMT-ID.csv \
-  --out comparison_chondrometrics_v16
-```
+  --out validation_out/chondrometrics
 
-Windows：
-
-```bat
-python validation\compare_chondrometrics.py ^
-  --root registrations ^
-  --chondrometrics Chondrometrics_AllMetrics_with_CMT-ID.csv ^
-  --out comparison_chondrometrics_v16
-```
-
----
-
-## COMMON16 ROI
-
-当前 Chondrometrics 数据中可以直接与 CartiMorph ROI 对应的区域有 16 个：
-
-```text
-ecMFC ccMFC icMFC
-ecLFC ccLFC icLFC
-
-aMTC eMTC pMTC iMTC cMTC
-aLTC eLTC pLTC iLTC cLTC
-```
-
-以下 4 个 femoral ROI 没有直接对应的 regional Chondrometrics dABp：
-
-```text
-aMFC
-pMFC
-aLFC
-pLFC
-```
-
-因此比较脚本不会为了凑齐 20 ROI 人为构造或推断这 4 个区域的 Chondrometrics FCL。
-
----
-
-## Chondrometrics 单位处理
-
-Chondrometrics 中的 `cAB` 如果以 cm² 给出，比较时转换为：
-
-```text
-cm² × 100 = mm²
-```
-
-v16-final 的结果不会通过经验系数进行缩放，以强行匹配 Chondrometrics。
-
-需要注意：
-
-> CartiMorph-style Python 结果和 Chondrometrics/POMA 来自不同的测量流程和 annotation protocol，因此 Chondrometrics 应作为独立比较方法，而不是要求数值完全一致的目标。
-
----
-
-## Paper-style FCL 验证
-
-如果本地已经准备好：
-
-```text
-Chondrometrics_AllMetrics_with_CMT-ID.csv
-FCLgrading_rater1.xlsx
-FCLgrading_rater2.xlsx
-FCLgrading_rater3.xlsx
-```
-
-可以运行：
-
-```bash
 python validation/compare_fcl_paper_phr.py \
   --root registrations \
   --mapping /path/to/Chondrometrics_AllMetrics_with_CMT-ID.csv \
   --rater1 /path/to/FCLgrading_rater1.xlsx \
   --rater2 /path/to/FCLgrading_rater2.xlsx \
   --rater3 /path/to/FCLgrading_rater3.xlsx \
-  --out human_fcl_v16/paper_phr
+  --out validation_out/paper_phr
 ```
-
-该脚本按 CartiMorph 论文式规则分别计算三位 rater 的 pHR。
 
 ---
 
-## 数据发布建议
+## 已知局限
 
-本仓库推荐只发布：
-
-```text
-代码
-文档
-测试
-聚合统计
-```
-
-不要直接提交：
-
-```text
-OAI / OAI-ZIB MRI
-病例级 NIfTI 文件
-segmentation masks
-registrations/
-warped_template_seg.nii.gz
-人工评分原始 Excel
-病例级 Chondrometrics/POMA 表格
-逐病例预测结果
-```
-
-这些内容可能受到数据使用协议、隐私规则或第三方许可限制。
+- **重度病灶 FCL 偏低压缩**：本系统在整体特异度与多评分者 pHR 上表现稳健，但在部分重度 OA 病灶中，定量得到的 FCL 比例相较视觉分级存在向低值压缩的现象。更激进的裸露表面扩张策略会明显损害正常区域（`0%` FCL）的特异度，因此当前实现优先保持特异度与整体 pHR 的平衡。
+- **左右膝模板区分**：实际使用时应分别构建并使用右膝（`KL0_R`）与左膝（`KL0_L`）健康模板，避免左右侧混用。
 
 ---
 
-## 推荐开源的文件
+## 数据与模型获取
 
-建议 GitHub 仓库包含：
+受数据使用协议限制，本仓库不直接分发受试者 MRI、分割掩膜、训练好的 nnU-Net 权重、人工评分表及 Chondrometrics/POMA 原始数据：
 
-```text
-morphology_gpu.py
-batch_morphology.py
-register_unigradicon.py
-test_morphology_gpu.py
-requirements.txt
-
-validation/
-    compare_chondrometrics.py
-    compare_fcl_paper_phr.py
-
-docs/
-    V16_FINAL_VALIDATION.txt
-
-README.md
-LICENSE
-NOTICE.md
-.gitignore
-```
-
-聚合后的 validation summary / pHR curve 等文件也可以公开。
+- **OAI / OAI-ZIB / OAIZIB-CM 数据集**：请按官方使用协议从 [Osteoarthritis Initiative (OAI)](https://nda.nih.gov/oai/) 与 [CartiMorph](https://github.com/YongchengYAO/CartiMorph) 获取。
+- **uniGradICON 预训练权重**：首次运行 `unigradicon` 时由官方包自动下载。
 
 ---
 
-## 不建议直接开源的数据文件
+## 引用与致谢
 
-默认不要上传：
+本系统基于 **nnU-Net**、**uniGradICON** 与 **CartiMorph** 的方法学构建。如本仓库对你的研究有所帮助，请引用以下文献：
 
-```text
-Chondrometrics_AllMetrics_with_CMT-ID.csv
-FCLgrading_rater1.xlsx
-FCLgrading_rater2.xlsx
-FCLgrading_rater3.xlsx
-
-comparison_chondrometrics_v16/region_pairs.csv
-comparison_chondrometrics_v16/compartment_pairs.csv
-
-human_fcl_v16/paper_phr/records_long.csv
+```bibtex
+@article{isensee2021nnu,
+  title   = {nnU-Net: a self-configuring method for deep learning-based biomedical image segmentation},
+  author  = {Fabian Isensee and Paul F. Jaeger and Simon A. A. Kohl and Jens Petersen and Klaus H. Maier-Hein},
+  journal = {Nature Methods},
+  volume  = {18},
+  number  = {2},
+  pages   = {203--211},
+  year    = {2021},
+  doi     = {10.1038/s41592-020-01008-z}
+}
 ```
 
-特别是包含：
-
-```text
-SubjectID
-MRBarCode
-病例编号
-逐病例人工评分
-逐病例算法预测
+```bibtex
+@inproceedings{tian2024unigradicon,
+  title     = {uniGradICON: A Foundation Model for Medical Image Registration},
+  author    = {Lin Tian and Hastings Greer and Roland Kwitt and Fran{\c{c}}ois-Xavier Vialard and Ra{\'u}l San Jos{\'e} Est{\'e}par and Sylvain Bouix and Richard Rushmore and Marc Niethammer},
+  booktitle = {Medical Image Computing and Computer Assisted Intervention (MICCAI)},
+  year      = {2024}
+}
 ```
-
-的数据，建议不进入公开 GitHub 主仓库。
-
----
-
-## Citation
-
-本项目的方法学基础来自 CartiMorph：
 
 ```bibtex
 @article{YAO2024103035,
@@ -707,50 +406,15 @@ MRBarCode
 }
 ```
 
-如果使用了 registration pipeline，也请同时引用 uniGradICON 的相关论文。
-
 上游项目：
-
-```text
-https://github.com/YongchengYAO/CartiMorph
-https://github.com/YongchengYAO/CartiMorph-Toolbox
-https://github.com/uncbiag/uniGradICON
-```
+- [nnU-Net v2](https://github.com/MIC-DKFZ/nnUNet)
+- [uniGradICON](https://github.com/uncbiag/uniGradICON)
+- [CartiMorph](https://github.com/YongchengYAO/CartiMorph) & [CartiMorph-Toolbox](https://github.com/YongchengYAO/CartiMorph-Toolbox)
 
 ---
 
-## License 与署名
+## 许可证
 
-CartiMorph 和 CartiMorph-Toolbox 的公开仓库采用 **CC BY-NC 4.0**。
+本项目采用与上游 CartiMorph 一致的 **Creative Commons Attribution-NonCommercial 4.0 International（[CC BY-NC 4.0](LICENSE)）** 许可协议。`nnunetv2`、`unigradicon`、`PyTorch` 等第三方依赖分别遵循其各自许可证。
 
-由于本项目属于基于 CartiMorph 方法和公开实现开发的 Python/CUDA 研究复现版本，因此不应默认认为整个项目可以直接重新授权为 MIT、BSD 或 Apache-2.0。
-
-比较保守的公开发布方案是：
-
-- 使用 **CC BY-NC 4.0**
-- 保留 CartiMorph 作者和论文署名
-- 在 `NOTICE.md` 中明确说明本项目是独立 Python/CUDA implementation
-- 对 uniGradICON 等第三方依赖分别注明其原始许可
-- 不将第三方源码直接复制进仓库，尽量通过 Python package dependency 安装
-
-如果计划：
-
-- 商业使用
-- 闭源商业集成
-- 改用 MIT / Apache 等软件许可证
-
-建议先取得原始作者许可或进行正式的许可审查。
-
----
-
-## Disclaimer
-
-本项目是一个**独立的科研复现实现**：
-
-- 不是 CartiMorph 官方发布版本
-- 不代表原 CartiMorph 作者
-- 不代表 uniGradICON 作者
-- 未获得任何临床医疗器械批准
-- 不适用于直接临床诊断
-
-软件仅用于科研、方法复现和算法验证。
+本项目为独立学术研究实现，并非 nnU-Net、uniGradICON 或 CartiMorph 官方发布版本，亦未获得原作者机构背书。

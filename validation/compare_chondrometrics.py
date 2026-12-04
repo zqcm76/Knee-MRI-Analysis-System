@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Compare CartiMorph v16-final outputs with the supplied POMA/Chondrometrics table.
+Compare Python/CUDA cartilage morphometrics outputs with a POMA/Chondrometrics table.
 
 Inputs
 ------
@@ -212,12 +212,12 @@ def fmt(x,n=4):
     return "NaN" if not finite(x) else f"{float(x):.{n}f}"
 
 def main():
-    ap=argparse.ArgumentParser(description="Compare CartiMorph v16-final with Chondrometrics/POMA")
+    ap=argparse.ArgumentParser(description="Compare Python/CUDA cartilage morphometrics with Chondrometrics/POMA")
     ap.add_argument("--root",type=Path,default=Path("registrations"))
     ap.add_argument("--chondrometrics",type=Path,default=Path("Chondrometrics_AllMetrics_with_CMT-ID.csv"))
     ap.add_argument("--morph-name",default="MorphQuant.csv")
     ap.add_argument("--compartment-name",default="MorphQuant_Compartments.csv")
-    ap.add_argument("--out",type=Path,default=Path("comparison_chondrometrics_v16"))
+    ap.add_argument("--out",type=Path,default=Path("validation_out/chondrometrics"))
     args=ap.parse_args()
 
     if not args.root.is_dir(): raise FileNotFoundError(args.root)
@@ -290,8 +290,8 @@ def main():
     write_csv(args.out/"summary_by_compartment.csv",by_comp)
 
     lines=[
-        "CARTIMORPH V16-FINAL vs CHONDROMETRICS/POMA",
-        "============================================",
+        "PYTHON/CUDA CARTILAGE MORPHOMETRICS vs CHONDROMETRICS/POMA",
+        "==========================================================",
         f"root: {args.root}",
         f"Chondrometrics source: {args.chondrometrics}",
         f"regional pairs: {len(region_rows)}",

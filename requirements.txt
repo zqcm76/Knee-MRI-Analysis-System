@@ -3,5 +3,6 @@ scipy
 scikit-image
 torch
 nibabel
+nnunetv2
 unigradicon
 matplotlib

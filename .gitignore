@@ -1,5 +1,4 @@
-# Subject-level research data and large binaries (never redistribute;
-# obtain from official sources under their data-use terms)
+# Subject-level research data, weights, and local experiment outputs
 registrations/
 templates/
 network_weights/
@@ -7,8 +6,15 @@ origin/
 manifests/
 human_fcl_v16/
 comparison_chondrometrics_v16/
+validation_out/
+morph_compare/
+figures/
+ppt_demo_figs/
 Chondrometrics_AllMetrics_with_CMT-ID.csv
 FCLgrading_rater*.xlsx
+morph_features*.csv
+KL_feature_importance.csv
+KL_prediction_results.csv
 FILE_MANIFEST_SHA256.txt
 
 # Python
