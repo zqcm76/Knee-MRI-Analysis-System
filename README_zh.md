@@ -280,14 +280,26 @@ $$\text{FCL}_r = 100 \times \frac{\text{dAB}_r}{\text{tAB}_r} = 100 \times \frac
 ├── build_kl0_template.py            # 基于骨骼驱动 uniGradICON 的 KL=0 健康模板构建脚本
 ├── register_unigradicon.py          # 骨骼驱动 uniGradICON 模板到受试者配准与自动 QC
 ├── morphology_gpu.py                # GPU 加速 20 亚区软骨形态学与 FCL 核心计算引擎
+├── surface_export.py                # 真实分析骨面覆盖 VTP 导出器（NIfTI RAS / mm）
+├── thickness_export.py              # 面片厚度与分区 FCL VTP 导出器
+├── clinical_report.py               # 通用一页式 A4 PDF/PNG 定量报告与空间标志物引擎
+├── kl_predictor.py                  # 纯 NumPy KL 0–4 有序分级推断与驱动特征解释
+├── train_kl_predictor.py            # 冻结 KL 权重训练脚本（输出 models/kl_ordinal_v1.json）
+├── models/
+│   └── kl_ordinal_v1.json           # 冻结有序 Logistic 模型系数（5 折 OOF AUC≥3=0.946）
 ├── batch_morphology.py              # 批量配准 + 形态学计算入口
 ├── test_morphology_gpu.py           # 合成数据与核心几何回归测试
-├── requirements.txt                 # Python 依赖列表
+├── requirements.txt                 # 核心算法 Python 依赖列表
+├── app/
+│   ├── server/                      # FastAPI 后端服务（直接调用根目录脚本，零代码副本）
+│   └── client/                      # PyQt5 + VTK 桌面可视化工作站（Knee MRI Studio）
+├── tests/                           # 导出、报告、API 与客户端辅助函数单元测试
 ├── validation/
 │   ├── compare_chondrometrics.py    # 与 Chondrometrics/POMA 外部指标对照脚本
 │   └── compare_fcl_paper_phr.py     # 论文式多评分者 FCL pHR 验证脚本
 ├── docs/
-│   └── VALIDATION.md                # 完整定量验证总账报告
+│   ├── VALIDATION.md                # 完整定量验证总账报告
+│   └── UI_GUIDE.md                  # 桌面客户端与 API 服务安装、接口与离线演示指南
 ├── assets/                          # 论文级流程架构与五阶段验证主图
 ├── LICENSE                          # CC BY-NC 4.0 许可证
 └── README.md                        # 英文技术报告与文档
@@ -351,13 +363,14 @@ python register_unigradicon.py \
 #### 3. GPU 20 亚区形态学计算（单病例 / 批量）
 
 ```bash
-# 单病例计算
+# 单病例计算（追加 --export-coverage-surfaces 可同步导出桌面端所需 VTP 表面网格）
 python morphology_gpu.py \
   --seg /path/to/subject_seg.nii.gz \
   --registration /path/to/case_out/warped_template_seg.nii.gz \
   --knee-side right \
   --output /path/to/case_out/MorphQuant.csv \
-  --save-meta-json /path/to/case_out/MorphQuant_meta.json
+  --save-meta-json /path/to/case_out/MorphQuant_meta.json \
+  --export-coverage-surfaces
 
 # 批量运行（manifest 含 id,image,seg,knee_side 四列）
 python batch_morphology.py \
@@ -366,16 +379,37 @@ python batch_morphology.py \
   --output-root registrations
 ```
 
-单病例输出：`MorphQuant.csv`（`4 项指标 × 20 亚区`）、`MorphQuant_Compartments.csv`（`MTC`/`cMFC`/`LTC`/`cLFC` 合并间室域指标）、`FCL_Areas.csv`（`tAB`/`cAB`/`dAB`/`FCL` 审计表）、`MorphQuant_meta.json` 与 `registration_qc.json`。
+单病例输出：`MorphQuant.csv`（`4 项指标 × 20 亚区`）、`MorphQuant_Compartments.csv`（`MTC`/`cMFC`/`LTC`/`cLFC` 合并间室域指标）、`FCL_Areas.csv`（`tAB`/`cAB`/`dAB`/`FCL` 审计表）、`MorphQuant_meta.json`、`registration_qc.json`，以及（启用 `--export-coverage-surfaces` 时）`{femur,tibia,bone}_coverage.vtp`、`{femur,tibia}_thickness.vtp` 与对应 manifest。可配合 `clinical_report.py` 生成一页式 A4 PDF/PNG 定量报告。
 
-#### 4. 代码检查与回归测试
+#### 4. 桌面可视化工作站与 API 服务（`app/`）
+
+仓库集成了一套零算法副本的 **FastAPI + PyQt5/VTK** 桌面系统（`Knee MRI Studio`）：
+- **支持 `2D + 3D Full-Res` 概率集成模式选择**，通过 `/health` 自动探测 GPU/CPU、可用模型与左右膝模板；
+- **3D `dAB` 缺损高亮开关**（红/绿/灰与绿/灰切换）、部件透明度实时预览、2D 滚轮切层、软骨三分色与患者/模板骨骼配准轮廓叠加；
+- **厚度与分区 FCL 交互式热力图**（含 `vtkCellPicker` 鼠标悬停/点击读数与 PNG 截图导出）；
+- **3 标签页定量报告**（AI 推断 **KL 0–4 有序分级概率分布与驱动特征**、OA 空间生物标志物、`KL=0` 雷达图、可排序 20 亚区色标表、间室与 `tAB/cAB/dAB` 审计、CSV / A4 PDF / PNG 导出）及**结构化配准质控弹窗**；
+- **服务端状态持久化与脱机本地结果目录加载**（答辩可无 GPU 秒开典型病例演示）。
+
+```bash
+# 终端 1：启动 FastAPI 后端
+uvicorn app.server.server_app:app --host 127.0.0.1 --port 8000
+
+# 终端 2：启动 PyQt5 + VTK 桌面客户端
+python -m app.client.launcher
+```
+
+完整安装、环境变量、REST API 说明与脱机演示步骤见 [docs/UI_GUIDE.md](docs/UI_GUIDE.md)。
+
+#### 5. 代码检查与回归测试
 
 ```bash
 python -m py_compile segment_nnunet.py build_kl0_template.py register_unigradicon.py \
-  morphology_gpu.py batch_morphology.py test_morphology_gpu.py \
+  morphology_gpu.py surface_export.py thickness_export.py clinical_report.py \
+  batch_morphology.py test_morphology_gpu.py \
   validation/compare_chondrometrics.py validation/compare_fcl_paper_phr.py
 
 python test_morphology_gpu.py
+python -m unittest discover -s tests -v
 ```
 
 ---

@@ -17,6 +17,11 @@ KL_feature_importance.csv
 KL_prediction_results.csv
 FILE_MANIFEST_SHA256.txt
 
+# Desktop UI & API server runtime data / model weights
+app/server/temp/
+app/client/cache/
+nnUNet_results/
+
 # Python
 __pycache__/
 *.py[cod]

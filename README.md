@@ -283,14 +283,26 @@ Key clinical discoveries:
 ├── build_kl0_template.py            # Iterative KL=0 healthy template builder (bone-driven uniGradICON)
 ├── register_unigradicon.py          # Bone-driven uniGradICON template-to-subject registration & QC
 ├── morphology_gpu.py                # GPU-accelerated 20-ROI cartilage morphometrics & FCL engine
+├── surface_export.py                # Metric bone coverage VTP exporter (NIfTI RAS / mm)
+├── thickness_export.py              # Per-face thickness & regional FCL VTP exporter
+├── clinical_report.py               # Generic one-page A4 PDF/PNG report & spatial biomarker engine
+├── kl_predictor.py                  # Pure-NumPy KL 0-4 ordinal grade predictor + feature contributions
+├── train_kl_predictor.py            # Trainer exporting frozen models/kl_ordinal_v1.json
+├── models/
+│   └── kl_ordinal_v1.json           # Frozen cumulative ordinal KL logistic weights (OOF AUC≥3=0.946)
 ├── batch_morphology.py              # Batch registration + morphometrics runner
 ├── test_morphology_gpu.py           # Synthetic and unit regression test suite
-├── requirements.txt                 # Python dependencies
+├── requirements.txt                 # Core pipeline Python dependencies
+├── app/
+│   ├── server/                      # FastAPI backend wrapping root scripts (no duplicated code)
+│   └── client/                      # PyQt5 + VTK desktop workstation (Knee MRI Studio)
+├── tests/                           # Unit & FastAPI TestClient suites (export, report, API, helpers)
 ├── validation/
 │   ├── compare_chondrometrics.py    # External comparison against Chondrometrics/POMA tables
 │   └── compare_fcl_paper_phr.py     # Paper-style multi-rater FCL pHR evaluation
 ├── docs/
-│   └── VALIDATION.md                # Full quantitative validation ledger
+│   ├── VALIDATION.md                # Full quantitative validation ledger
+│   └── UI_GUIDE.md                  # Desktop GUI & FastAPI server setup, API & offline demo guide
 ├── assets/                          # Publication-grade pipeline & benchmark figures
 ├── LICENSE                          # CC BY-NC 4.0 license
 └── README_zh.md                     # Chinese technical report & documentation
@@ -354,13 +366,14 @@ python register_unigradicon.py \
 #### 3. GPU 20-ROI Cartilage Morphometrics (Single Case or Batch)
 
 ```bash
-# Single case
+# Single case (add --export-coverage-surfaces to export VTP meshes for the desktop viewer)
 python morphology_gpu.py \
   --seg /path/to/subject_seg.nii.gz \
   --registration /path/to/case_out/warped_template_seg.nii.gz \
   --knee-side right \
   --output /path/to/case_out/MorphQuant.csv \
-  --save-meta-json /path/to/case_out/MorphQuant_meta.json
+  --save-meta-json /path/to/case_out/MorphQuant_meta.json \
+  --export-coverage-surfaces
 
 # Batch mode (manifest columns: id,image,seg,knee_side)
 python batch_morphology.py \
@@ -369,16 +382,37 @@ python batch_morphology.py \
   --output-root registrations
 ```
 
-Outputs per case: `MorphQuant.csv` (`4 metrics × 20 ROIs`), `MorphQuant_Compartments.csv` (`MTC`, `cMFC`, `LTC`, `cLFC` union-domain metrics), `FCL_Areas.csv` (`tAB`, `cAB`, `dAB`, `FCL`), `MorphQuant_meta.json`, and `registration_qc.json`.
+Outputs per case: `MorphQuant.csv` (`4 metrics × 20 ROIs`), `MorphQuant_Compartments.csv` (`MTC`, `cMFC`, `LTC`, `cLFC` union-domain metrics), `FCL_Areas.csv` (`tAB`, `cAB`, `dAB`, `FCL`), `MorphQuant_meta.json`, `registration_qc.json`, and (with `--export-coverage-surfaces`) `{femur,tibia,bone}_coverage.vtp`, `{femur,tibia}_thickness.vtp`, plus manifests. Use `clinical_report.py` to generate a one-page A4 PDF/PNG summary report for any case.
 
-#### 4. Verification & Validation Scripts
+#### 4. Desktop Visualization Workstation & API Server (`app/`)
+
+An integrated **FastAPI + PyQt5/VTK** desktop application (`app/`) wraps the canonical root scripts with zero duplicated algorithm code, featuring:
+- **`2D + 3D Full-Res` ensemble mode selection** & automatic `/health` capability discovery (GPU/CPU, weights, templates);
+- **3D coverage `dAB` defect highlighting** (toggleable red/green/gray), live opacity preview, 2D mouse-wheel slice scrolling, multi-color cartilage labels, and patient vs. template bone-contour overlays;
+- **Interactive thickness & regional FCL heatmaps** with `vtkCellPicker` hover/click readouts and PNG screenshot export;
+- **3-tab quantitative report dialog** (AI-inferred **KL 0–4 ordinal grade probabilities & top drivers**, OA spatial biomarkers, `KL=0` radar chart, sortable 20-ROI table, compartment & `tAB/cAB/dAB` audit, CSV / A4 PDF / PNG export) and **structured registration QC**;
+- **Disk-persisted history & offline local case loader** for instant demos without a running server or GPU.
+
+```bash
+# Terminal 1: FastAPI backend
+uvicorn app.server.server_app:app --host 127.0.0.1 --port 8000
+
+# Terminal 2: PyQt5 + VTK desktop client
+python -m app.client.launcher
+```
+
+See [docs/UI_GUIDE.md](docs/UI_GUIDE.md) for installation, environment variables, REST API reference, and offline demo instructions.
+
+#### 5. Verification & Validation Scripts
 
 ```bash
 python -m py_compile segment_nnunet.py build_kl0_template.py register_unigradicon.py \
-  morphology_gpu.py batch_morphology.py test_morphology_gpu.py \
+  morphology_gpu.py surface_export.py thickness_export.py clinical_report.py \
+  batch_morphology.py test_morphology_gpu.py \
   validation/compare_chondrometrics.py validation/compare_fcl_paper_phr.py
 
 python test_morphology_gpu.py
+python -m unittest discover -s tests -v
 ```
 
 ---

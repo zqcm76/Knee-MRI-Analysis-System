@@ -2611,7 +2611,8 @@ def morphometrics_gpu(seg: np.ndarray, reg: np.ndarray, vox: np.ndarray, labels:
                       overlap_interface_scb_seed: bool = False,
                       constrained_interface_scb_seed: bool = False,
                       fc_contact_augment_inner: bool = False,
-                      final_export_data: Optional[dict] = None) -> Tuple[np.ndarray, np.ndarray]:
+                      final_export_data: Optional[dict] = None,
+                      coverage_export_data: Optional[dict] = None) -> Tuple[np.ndarray, np.ndarray]:
     """MATLAB-logic morphology analysis with CUDA metric computation.
 
     Registration is resolved to the warped template tissue prior.  scB/FCL is
@@ -2798,6 +2799,7 @@ def morphometrics_gpu(seg: np.ndarray, reg: np.ndarray, vox: np.ndarray, labels:
             # They do NOT alter any metric calculation.
             st["_covered_faces_final"] = np.asarray(covered_faces, dtype=bool).copy()
             st["_scb_th_final"] = scb_th
+            st["_scb_th_matched"] = matched.copy()
 
             for r, smask0 in smasks.items():
                 smask = np.asarray(smask0, dtype=bool)
@@ -3158,6 +3160,41 @@ def morphometrics_gpu(seg: np.ndarray, reg: np.ndarray, vox: np.ndarray, labels:
             }
         final_export_data["compartments"] = comp_rows
 
+    if coverage_export_data is not None:
+        if not paper_fcl_geometry or matlab_native_ic or compat_native_ic_map:
+            raise ValueError("Coverage export requires final shared-bone FCL geometry")
+        if __package__:
+            from .surface_export import build_bone_coverage
+        else:
+            from surface_export import build_bone_coverage
+        for bone_name, bone_mesh, keys in (
+            ("femur", femur_bm, ("FC",)),
+            ("tibia", tibia_bm, ("mTC", "lTC")),
+        ):
+            coverage_export_data[bone_name] = build_bone_coverage(
+                bone_mesh,
+                [(key, states[key]["scb"], states[key].get("_covered_faces_final")) for key in keys],
+                vox,
+            )
+
+        if __package__:
+            from .thickness_export import attach_thickness, attach_regional_fcl
+        else:
+            from thickness_export import attach_thickness, attach_regional_fcl
+        for bone_name, keys in (("femur", ("FC",)), ("tibia", ("mTC", "lTC"))):
+            attach_thickness(coverage_export_data[bone_name], [
+                (states[key]["scb"], states[key]["_scb_th_final"].detach().cpu().numpy(),
+                 states[key]["_scb_th_matched"]) for key in keys])
+
+        percentages = fcl.detach().cpu().numpy() * (100.0 if legacy_fcl_fraction else 1.0)
+        for bone_name, keys in (("femur", ("FC",)), ("tibia", ("mTC", "lTC"))):
+            attach_regional_fcl(
+                coverage_export_data[bone_name],
+                [(states[key]["scb"], states[key]["scb_masks"]) for key in keys],
+                percentages,
+                ROI_NAMES,
+            )
+
     result = torch.stack([fcl, mean_th, cAB, vols], dim=0).cpu().numpy()
     _prof_end("30_regional_metrics_and_volume_map", _t_metrics)
     if profile:
@@ -3281,6 +3318,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     ap.add_argument("--fc-contact-augment-inner", action="store_true", help=argparse.SUPPRESS)
     ap.add_argument("--save-subregions-npy", help="optional 20-label subject cartilage parcellation .npy")
     ap.add_argument("--save-meta-json", help="optional metadata JSON")
+    ap.add_argument(
+        "--export-coverage-surfaces", action="store_true",
+        help="export metric bone coverage and thickness/FCL VTP surfaces plus manifests next to output CSV",
+    )
     args = ap.parse_args(argv)
 
     # Always run the validated production morphology configuration.
@@ -3319,6 +3360,20 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         template, _ = load_volume(template_path)
         template = np.asarray(template).squeeze()
 
+    coverage_export_data = {} if args.export_coverage_surfaces else None
+    coverage_affine = None
+    if args.export_coverage_surfaces:
+        import nibabel as nib
+        reference = nib.load(args.seg)
+        if reference.header.get_xyzt_units()[0] != "mm":
+            raise ValueError("Coverage VTP export requires NIfTI spatial units mm")
+        coverage_affine = reference.affine
+        if not np.allclose(
+            coverage_affine[:3, :3].T @ coverage_affine[:3, :3],
+            np.diag(vox**2), rtol=1e-5, atol=1e-7,
+        ):
+            raise ValueError("Coverage export requires no affine shear and matching voxel spacing")
+
     debug_surface_data = {} if args.debug_surfaces else None
     final_export_data: dict = {}
     result, subregions = morphometrics_gpu(
@@ -3341,10 +3396,20 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         constrained_interface_scb_seed=args.constrained_interface_scb_seed,
         fc_contact_augment_inner=args.fc_contact_augment_inner,
         final_export_data=final_export_data,
+        coverage_export_data=coverage_export_data,
     )
     write_csv(args.output, result)
 
     out_main = Path(args.output)
+    if coverage_export_data is not None:
+        if __package__:
+            from .surface_export import export_coverage_surfaces
+            from .thickness_export import export_thickness_surfaces
+        else:
+            from surface_export import export_coverage_surfaces
+            from thickness_export import export_thickness_surfaces
+        export_coverage_surfaces(out_main.parent, coverage_export_data, coverage_affine, vox)
+        export_thickness_surfaces(out_main.parent, coverage_export_data, coverage_affine, args.knee_side)
     comp_out = out_main.parent / "MorphQuant_Compartments.csv"
     fcl_area_out = out_main.parent / "FCL_Areas.csv"
     if final_export_data.get("compartments"):
@@ -3472,6 +3537,16 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             },
             "labels": labels.__dict__, "knee_side": args.knee_side,
         }
+        if args.export_coverage_surfaces:
+            meta["final_output_files"].update({
+                "femur_coverage": "femur_coverage.vtp",
+                "tibia_coverage": "tibia_coverage.vtp",
+                "bone_coverage": "bone_coverage.vtp",
+                "coverage_manifest": "coverage_manifest.json",
+                "femur_thickness": "femur_thickness.vtp",
+                "tibia_thickness": "tibia_thickness.vtp",
+                "thickness_manifest": "thickness_manifest.json",
+            })
         Path(args.save_meta_json).write_text(json.dumps(meta, indent=2), encoding="utf-8")
     print(f"Saved: {args.output}")
     print(f"Saved: {Path(args.output).parent / 'MorphQuant_Compartments.csv'}")
