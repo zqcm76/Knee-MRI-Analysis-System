@@ -119,7 +119,7 @@ def create_template_cartilage_actors(volume):
     return actors
 
 
-def load_coverage_actors(path, highlight_defect=True):
+def load_coverage_actors(path):
     """Read world-RAS metric geometry. No affine, smoothing or marching cubes."""
     from pathlib import Path
     if not Path(path).is_file():
@@ -145,7 +145,7 @@ def load_coverage_actors(path, highlight_defect=True):
     if not np.isfinite(vtk_to_numpy(poly.GetPoints().GetData())).all():
         raise ValueError("分析网格坐标无效")
     # Deterministic colors from categorical CELL labels; no interpolated point labels.
-    rgb = coverage_palette(highlight_defect)[arrays["coverage_class"].astype(int)]
+    rgb = coverage_palette()[arrays["coverage_class"].astype(int)]
     colors = numpy_to_vtk(rgb, deep=True)
     colors.SetName("coverage_rgb")
     poly.GetCellData().AddArray(colors)
@@ -179,25 +179,6 @@ def load_coverage_actors(path, highlight_defect=True):
         actor._coverage_surface = surface
         actors[label] = actor
     return actors
-
-
-def update_coverage_defect_highlight(actors, highlight_defect=True):
-    """Toggle red dAB defect highlighting in-place without rebuilding meshes or camera."""
-    palette = coverage_palette(highlight_defect)
-    for actor in actors.values():
-        surface = getattr(actor, "_coverage_surface", None)
-        if surface is None:
-            continue
-        cov_arr = surface.GetCellData().GetArray("coverage_class")
-        if cov_arr is None:
-            continue
-        cov = vtk_to_numpy(cov_arr).astype(int)
-        rgb = palette[cov]
-        colors = numpy_to_vtk(rgb, deep=True)
-        colors.SetName("coverage_rgb")
-        surface.GetCellData().RemoveArray("coverage_rgb")
-        surface.GetCellData().AddArray(colors)
-        surface.Modified()
 
 
 def create_slice_actors(volume):

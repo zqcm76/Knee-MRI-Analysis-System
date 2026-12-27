@@ -20,7 +20,6 @@ class DisplaySettingsPopup(QtWidgets.QFrame):
 
 class DisplaySettingsWidget(QtWidgets.QWidget):
     surface_changed = pyqtSignal()
-    defect_changed = pyqtSignal()
     bone_contour_changed = pyqtSignal()
     crosshair_changed = pyqtSignal()
     template_changed = pyqtSignal()
@@ -31,7 +30,7 @@ class DisplaySettingsWidget(QtWidgets.QWidget):
         layout = QtWidgets.QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         self.coverage_check = QtWidgets.QCheckBox("显示软骨覆盖区域")
-        self.coverage_check.setToolTip("绿色表示软骨覆盖，灰色合并原灰色与红色区域；关闭后恢复普通分割模型")
+        self.coverage_check.setToolTip("绿色表示软骨覆盖，灰色表示其余骨面；关闭后恢复普通分割模型")
         self.coverage_check.setChecked(True)
         self.display_settings_toggle = QtWidgets.QToolButton()
         self.display_settings_toggle.setText("显示与叠加设置（4 项）")
@@ -58,13 +57,11 @@ class DisplaySettingsWidget(QtWidgets.QWidget):
         coverage_controls = QtWidgets.QHBoxLayout()
         coverage_controls.addWidget(self.coverage_check)
         self.coverage_check.toggled.connect(self.surface_changed.emit)
-        self.defect_check = QtWidgets.QCheckBox("高亮全层缺损区 (dAB)")
-        self.defect_check.setChecked(True)
-        self.defect_check.setToolTip("以红色高亮估计全层软骨缺损区 dAB，取消勾选后合并为灰色")
-        self.defect_check.toggled.connect(self.defect_changed.emit)
-        coverage_controls.addWidget(self.defect_check)
         self.legend = QtWidgets.QLabel()
-        self.update_legend(True)
+        self.legend.setText(
+            '<span style="color:#2dbe50">■ 软骨覆盖</span>　'
+            '<span style="color:#888">■ 其余骨面</span>'
+        )
         coverage_controls.addWidget(self.legend)
         self.legend.setWordWrap(False)
         self.legend.setSizePolicy(QtWidgets.QSizePolicy.Preferred, QtWidgets.QSizePolicy.Preferred)
@@ -136,19 +133,6 @@ class DisplaySettingsWidget(QtWidgets.QWidget):
         self.template_3d_opacity.valueChanged.connect(self.surface_changed.emit)
         settings_layout.addLayout(template_3d_controls)
 
-    def update_legend(self, highlight_defect=True):
-        if highlight_defect:
-            self.legend.setText(
-                '<span style="color:#2dbe50">■ 软骨覆盖</span>　'
-                '<span style="color:#e63232">■ 全层缺损 (dAB)</span>　'
-                '<span style="color:#888">■ 其余骨面</span>'
-            )
-        else:
-            self.legend.setText(
-                '<span style="color:#2dbe50">■ 软骨覆盖</span>　'
-                '<span style="color:#888">■ 其余骨面</span>'
-            )
-
     def install_sections(self, parts, cartilage_check):
         panel=self.display_settings_panel
         old=panel.layout()
@@ -210,4 +194,3 @@ class DisplaySettingsWidget(QtWidgets.QWidget):
         panel.move(x, max(available.top(), y))
         panel.show()
         panel.raise_()
-

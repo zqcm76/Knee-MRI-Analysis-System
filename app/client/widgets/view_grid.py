@@ -154,7 +154,7 @@ class ViewGrid(QtWidgets.QWidget):
         self._wheel_filters = []
 
         for key, title, row, col in (
-            ("3d", "三维模型 / 软骨覆盖与缺损", 0, 0),
+            ("3d", "三维模型 / 软骨覆盖区域", 0, 0),
             ("z", "轴位切片 (Axial · Z)", 0, 1),
             ("x", "矢状位切片 (Sagittal · X)", 1, 0),
             ("y", "冠状位切片 (Coronal · Y)", 1, 1),

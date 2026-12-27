@@ -109,7 +109,6 @@ class NiftiSurfaceViewer(QtWidgets.QMainWindow):
         layout.addLayout(controls)
         self.display_settings = DisplaySettingsWidget(self)
         self.display_settings.surface_changed.connect(self.render_surface)
-        self.display_settings.defect_changed.connect(self.update_defect_highlight)
         self.display_settings.bone_contour_changed.connect(self.update_bone_contours)
         self.display_settings.crosshair_changed.connect(self.update_crosshair_visibility)
         self.display_settings.template_changed.connect(self.update_template_overlay)
@@ -237,7 +236,6 @@ class NiftiSurfaceViewer(QtWidgets.QMainWindow):
         self.actions["morph"].setEnabled(self.registration_done and not busy and not self.pending)
         self.actions["metrics"].setEnabled(self.metrics is not None)
         self.display_settings.coverage_check.setEnabled(bool(self.coverage_actors))
-        self.display_settings.defect_check.setEnabled(bool(self.coverage_actors))
         self.display_settings.bone_contour_check.setEnabled(bool(self.patient_bone_overlays or self.template_bone_overlays))
         self.cartilage_check.setEnabled(bool(self.coverage_actors))
         self.display_settings.legend.setVisible(bool(self.coverage_actors) and self.display_settings.coverage_check.isChecked())
@@ -680,7 +678,6 @@ class NiftiSurfaceViewer(QtWidgets.QMainWindow):
                     raise ValueError("分析网格坐标约定不兼容；需要 NIfTI RAS / mm")
                 actors = vtk_loader.load_coverage_actors(
                     result["files"]["bone_coverage"],
-                    highlight_defect=self.display_settings.defect_check.isChecked(),
                 )
                 self.coverage_actors = actors
                 self.metrics = result["metrics"]
@@ -775,13 +772,6 @@ class NiftiSurfaceViewer(QtWidgets.QMainWindow):
             actor.SetVisibility(visible)
         for key in self.slice_stacks:
             self.view_grid.widgets[key].GetRenderWindow().Render()
-
-    def update_defect_highlight(self, *_):
-        highlight = self.display_settings.defect_check.isChecked()
-        self.display_settings.update_legend(highlight)
-        if self.coverage_actors:
-            vtk_loader.update_coverage_defect_highlight(self.coverage_actors, highlight)
-            self.view_grid.vtk_widget.GetRenderWindow().Render()
 
     def load_template_overlay(self, path):
         volume = vtk_loader.load_volume(path, self.current_volume, labels=True)
@@ -955,7 +945,6 @@ class NiftiSurfaceViewer(QtWidgets.QMainWindow):
                 manifest = json.loads(Path(files["coverage_manifest"]).read_text(encoding="utf-8"))
                 self.coverage_actors = vtk_loader.load_coverage_actors(
                     files["bone_coverage"],
-                    highlight_defect=self.display_settings.defect_check.isChecked(),
                 )
                 self.coverage_manifest = manifest
                 self.display_settings.coverage_check.setChecked(True)
@@ -979,7 +968,6 @@ class NiftiSurfaceViewer(QtWidgets.QMainWindow):
         self.display_settings.patient_check.setChecked(True)
         self.display_settings.patient_opacity.setValue(40)
         self.display_settings.bone_contour_check.setChecked(False)
-        self.display_settings.defect_check.setChecked(True)
         vtk_loader.reset_slice_window_level(self.slice_actors)
         self.reset_slice_positions()
         for key, renderer in self.view_grid.renderers.items():
@@ -1075,4 +1063,3 @@ if __name__ == "__main__":
     window.resize(1360, 880)
     window.showMaximized()
     sys.exit(app.exec_())
-
