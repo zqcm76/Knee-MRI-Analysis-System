@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence
 
 SERVER = Path(__file__).resolve().parent
-ROOT = SERVER.parents[1]
+ROOT = Path(os.environ.get("KNEE_PROJECT_ROOT", SERVER.parents[1])).resolve()
 DATA = Path(os.environ.get("KNEE_DATA_DIR", str(SERVER / "temp" / "cases"))).resolve()
 TEMPLATES = Path(os.environ.get("KNEE_TEMPLATE_DIR", str(ROOT / "templates"))).resolve()
 
@@ -354,6 +354,7 @@ def run_stage(
     stage: str,
     log_path: Path,
     seg_mode: Optional[str] = None,
+    *, models,
 ) -> None:
     case = json.loads((case_dir / "case.json").read_text(encoding="utf-8"))
     raw = case_dir / "input" / "image_0000.nii.gz"
@@ -367,63 +368,29 @@ def run_stage(
         mode = seg_mode or case.get("seg_mode") or caps["default_mode"] or "2d"
         if mode not in SEG_MODES:
             raise ValueError(f"不支持的分割模式：{mode}")
-        device, _, _ = _cuda_info()
-        nnunet_results = Path(str(caps["nnunet_results"]))
-        dataset_id = str(caps["dataset_id"])
-        aug_path = _augmented_env()["PATH"]
-        has_cli = shutil.which("nnUNetv2_predict", path=aug_path) is not None
-        has_ens_cli = shutil.which("nnUNetv2_ensemble", path=aug_path) is not None
-        seg.parent.mkdir(parents=True, exist_ok=True)
+        from tempfile import TemporaryDirectory
 
-        if mode == "ensemble":
-            if not (has_cli and has_ens_cli):
-                raise RuntimeError("未在当前 Python 环境中找到 nnUNetv2_predict / nnUNetv2_ensemble")
-            run_command(
-                [
-                    sys.executable, str(ROOT / "segment_nnunet.py"),
-                    "-i", str(raw.parent),
-                    "-o", str(seg.parent),
-                    "-d", dataset_id,
-                    "-c", "2d", "3d_fullres",
-                    "-f", "all",
-                    "--ensemble",
-                    "--force",
-                    "--nnunet-results", str(nnunet_results),
-                    "--device", device,
-                ],
-                log_path,
-            )
-        elif not os.environ.get("KNEE_MODEL_DIR") and has_cli:
-            run_command(
-                [
-                    sys.executable, str(ROOT / "segment_nnunet.py"),
-                    "-i", str(raw.parent),
-                    "-o", str(seg.parent),
-                    "-d", dataset_id,
-                    "-c", mode,
-                    "-f", "all",
-                    "--nnunet-results", str(nnunet_results),
-                    "--device", device,
-                ],
-                log_path,
-            )
-        else:
-            # A fresh child process releases model GPU memory when this stage ends.
-            code = (
-                "import sys; from app.server.segment_service import predictor_service; "
-                "predictor_service.predict_from_files([[sys.argv[1]]], sys.argv[2])"
-            )
-            run_command(
-                [sys.executable, "-c", code, str(raw), str(seg.parent)],
-                log_path,
-                extra_env={
-                    "KNEE_SEG_CONFIG": mode,
-                    "nnUNet_results": str(nnunet_results),
-                },
-            )
-        if not seg.is_file():
-            raise RuntimeError("未生成预期的分割文件 image.nii.gz")
-        validate_grid(raw, seg)
+        dataset = _locate_dataset_dir(Path(caps["nnunet_results"]), caps["dataset_id"])
+        custom = os.environ.get("KNEE_MODEL_DIR")
+        folders = {}
+        configs = SUPPORTED_SEG_CONFIGS if mode == "ensemble" else (mode,)
+        for cfg in configs:
+            folder = dataset / f"nnUNetTrainer__nnUNetPlans__{cfg}" if dataset else None
+            if custom:
+                override = (ROOT / custom).resolve()
+                inferred = "3d_fullres" if "3d_fullres" in override.name else "2d"
+                if inferred == cfg and _has_model_files(override):
+                    folder = override
+            if not folder or not _has_model_files(folder):
+                raise FileNotFoundError(f"Missing {cfg} model: {folder}")
+            folders[cfg] = folder.resolve()
+
+        seg.parent.mkdir(parents=True, exist_ok=True)
+        # Never accept an old result when retrying a failed case.
+        with TemporaryDirectory(dir=seg.parent, prefix="predict_") as work:
+            result = models.predict(raw, folders, Path(work), log_path)
+            validate_grid(raw, result)
+            result.replace(seg)
     elif stage == "registration":
         validate_grid(raw, seg)
         template = TEMPLATES / ("KL0_R" if case["knee_side"] == "right" else "KL0_L")
@@ -467,6 +434,7 @@ def run_stage(
                 "--output", str(out / "MorphQuant.csv"),
                 "--save-meta-json", str(out / "MorphQuant_meta.json"),
                 "--export-coverage-surfaces",
+                "--profile"
             ],
             log_path,
         )
