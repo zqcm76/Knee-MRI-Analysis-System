@@ -1,7 +1,20 @@
+import gc
 import os
 from pathlib import Path
 from .timing import timed
 from .seg_profile import profile_prediction
+
+
+def _release_cuda_cache() -> None:
+    """Force GC and release unused CUDA allocator blocks when available."""
+    gc.collect()
+    try:
+        import torch
+
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+    except Exception:
+        pass
 
 class NNUNetPredictorService:
     def __init__(self, model_folder):
@@ -61,6 +74,7 @@ class ModelCache:
 
     def clear(self):
         self.models.clear()
+        _release_cuda_cache()
 
     def predict(self, raw, folders, work, log_path):
         def log(message):
@@ -71,6 +85,7 @@ class ModelCache:
 
         ensemble = len(folders) > 1
         memory = ensemble and os.getenv("KNEE_MEMORY_ENSEMBLE", "1") == "1"
+        keep_loaded = os.getenv("KNEE_KEEP_MODELS_LOADED", "1") == "1"
         average = None
         first = None
         inputs = []
@@ -94,11 +109,14 @@ class ModelCache:
                 log(f"{cfg} weights={device}")
             except Exception:
                 self.models.pop(key, None)
+                del model
+                _release_cuda_cache()
                 raise
+            if first is None:
+                first = model.predictor
             if memory:
                 with timed(f"seg.{cfg}.accumulate", log_path):
                     if average is None:
-                        first = model.predictor
                         average = probs.astype("float32", copy=False)
                     else:
                         if (probs.shape != average.shape or
@@ -108,6 +126,10 @@ class ModelCache:
                     del probs
             elif ensemble:
                 inputs.append(str(output / "image.npz"))
+            if not keep_loaded:
+                self.models.pop(key, None)
+                del model
+                _release_cuda_cache()
         if memory:
             output = work / "merged"
             output.mkdir()
@@ -122,15 +144,16 @@ class ModelCache:
                     raise ValueError("Ensemble and input grid size mismatch")
                 del image
                 reader.write_seg(labels, str(target), properties)
+            _release_cuda_cache()
             return target
         if ensemble:
             from nnunetv2.ensembling.ensemble import merge_files
             output = work / "merged"
             log("ensemble 2d + 3d_fullres")
             output.mkdir()
-            first = self.models[next(iter(folders.items()))].predictor
             with timed("seg.ensemble.merge", log_path):
                 merge_files(inputs, str(output / "image"), ".nii.gz",
                             first.plans_manager.image_reader_writer_class(),
                             first.label_manager)
+        _release_cuda_cache()
         return output / "image.nii.gz"

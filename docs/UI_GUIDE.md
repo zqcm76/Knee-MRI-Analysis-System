@@ -9,14 +9,16 @@
 桌面系统以 **前后端解耦** 架构直接集成在仓库根目录下的 `app/` 目录中，**不复制任何核心算法脚本**：
 
 - **`app/server/`（FastAPI 后端）**：直接调度仓库根目录的 `segment_nnunet.py`、`register_unigradicon.py`、`morphology_gpu.py --export-coverage-surfaces` 以及 `clinical_report.py`；负责病例上传校验（`.nii` / `.nii.gz`）、`case.json` 状态持久化、异步任务队列、实时日志读取、OA 空间生物标志物汇总与按需生成 A4 PDF/PNG 报告。
-- **`app/client/`（PyQt5 + VTK 桌面端）**：提供四视图（3D + Axial / Sagittal / Coronal）、`dAB` 全层缺损高亮、骨骼配准轮廓叠加、股/胫骨厚度与分区 FCL 热力图（含 `vtkCellPicker` 悬停/点击读数）、3 标签页定量分析报告、结构化配准 QC 以及脱机历史病例回看。
+- **`app/client/`（PyQt5 + VTK 桌面端）**：提供四视图（3D + Axial / Sagittal / Coronal）、简洁绿/灰 3D 软骨覆盖展示、骨骼配准轮廓叠加、股/胫骨厚度与分区 FCL 热力图（含 `vtkCellPicker` 悬停/点击读数）、3 标签页定量分析报告、结构化配准 QC 以及脱机历史病例回看。
 
 ```text
 app/
 ├── server/
 │   ├── server_app.py             # FastAPI 路由、持久化、/health、/summary、报告导出
 │   ├── analysis_service.py       # 调度根目录核心脚本与能力自动探测
-│   ├── segment_service.py        # 单配置 nnU-Net 进程内回退推理服务
+│   ├── segment_service.py        # 常驻 ModelCache、内存 Ensemble 融合与磁盘回退推理
+│   ├── timing.py                 # 分阶段耗时上下文计时器
+│   ├── seg_profile.py            # 可选 nnU-Net 内部函数级性能剖析
 │   └── requirements-server.txt   # 服务端依赖
 └── client/
     ├── launcher.py               # 带启动画面的桌面端入口（推荐）
@@ -24,7 +26,7 @@ app/
     ├── api_client.py             # REST API 封装
     ├── AnalysisWorker.py         # 异步任务/健康检查/日志/历史加载/报告下载线程
     ├── case_loader.py            # 纯 Python 离线病例目录扫描与读数格式化
-    ├── vtk_loader.py             # NIfTI/VTP 加载、dAB 缺损切换、骨骼轮廓与三分色软骨叠加
+    ├── vtk_loader.py             # NIfTI/VTP 加载、3D 软骨覆盖着色、骨骼轮廓与三分色软骨叠加
     ├── widgets/                  # AnalysisDialog / MetricsDialog / QcDialog / HistoryDialog / ThicknessViews 等
     ├── assets/                   # 应用图标
     └── requirements-client.txt   # 客户端依赖
@@ -92,6 +94,11 @@ pip install -r app/client/requirements-client.txt
 | `KNEE_MODEL_DIR` | 指定单个自定义模型目录（覆盖自动探测） | 未设置 |
 | `KNEE_TEMPLATE_DIR` | 健康模板根目录 | 仓库 `templates/` |
 | `KNEE_DATA_DIR` | 服务端病例与任务输出目录 | `app/server/temp/cases` |
+| `KNEE_PROJECT_ROOT` | 项目根目录覆盖 | 仓库根目录 |
+| `KNEE_MEMORY_ENSEMBLE` | `ensemble` 模式使用内存概率融合（`0` 回退磁盘 `.npz` 融合） | `1` |
+| `KNEE_KEEP_MODELS_LOADED` | 是否在任务结束后将模型常驻于 `ModelCache`（`0` 每次推理后卸载释放显存） | `1` |
+| `KNEE_PROFILE_SEG` | 开启 nnU-Net 内部函数级耗时剖析 | `0` |
+| `KNEE_PROFILE_MORPH` | 向 `morphology_gpu.py` 传入 `--profile` 输出 CUDA 分阶段耗时 | `0` |
 | `KNEE_SERVER_URL` | 客户端连接的后端服务地址 | `http://127.0.0.1:8000` |
 
 > 启动后服务端通过 `GET /health` 自动上报 GPU/CPU 设备信息、可用分割模式（`ensemble` / `2d` / `3d_fullres`）及已配置的左右膝模板，客户端据此动态更新界面与侧别默认项。
@@ -140,7 +147,7 @@ python -m app.client.app
 
 ### 四视图与 3D 可视化交互
 
-- **3D 全层缺损高亮（`dAB`）**：在 **“显示设置 → 覆盖与叠加”** 中勾选 **“高亮全层缺损区 (dAB)”**，可在红（`dAB` 缺损）/绿（覆盖）/灰（其余骨面）与绿/灰模式之间原位切换，不重建网格、不重置视角。
+- **3D 软骨覆盖区域可视化**：3D 骨面覆盖视图统一以绿色表示软骨覆盖、灰色表示其余骨面（简洁直观，不重置视角）；底层 `dAB` 缺损数据完整保留，可在 **FCL 分区热力图** 与 **指标报告** 中定量查看。
 - **部件透明度实时预览**：在 **“显示设置 → 部件与透明度”** 中勾选或拖动滑块即时刷新 3D 显示。
 - **2D 三视图交互**：标题已明确标注 `轴位 (Axial · Z)`、`矢状位 (Sagittal · X)`、`冠状位 (Coronal · Y)`；支持**鼠标滚轮切层**与右侧滑块/方向键逐层浏览。
 - **Mimics 风格三视图十字线联动（默认开启，快捷键 `C` 切换）**：在任一 2D 切片上**左键点击或拖动**，其余两个正交切面与 3D 光标球实时同步跳至该位置，底部状态栏显示体素坐标、`RAS (mm)`、MRI 灰度与当前分割组织名称；**`Ctrl + 左键`** 点击 3D 表面可反查并同步三视图切面；**`Shift + 左键拖动`** 保留窗宽窗位（W/L）调节；按 **`C`** 键或通过 **“显示设置”** 可一键显示/隐藏十字线。

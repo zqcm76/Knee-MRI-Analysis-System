@@ -425,19 +425,18 @@ def run_stage(
             if p_stale.exists():
                 p_stale.unlink()
         # CLI fixes the v16-final flags and writes all reporting sidecars.
-        run_command(
-            [
-                sys.executable, str(ROOT / "morphology_gpu.py"),
-                "--seg", str(seg),
-                "--registration", str(warped),
-                "--knee-side", case["knee_side"],
-                "--output", str(out / "MorphQuant.csv"),
-                "--save-meta-json", str(out / "MorphQuant_meta.json"),
-                "--export-coverage-surfaces",
-                "--profile"
-            ],
-            log_path,
-        )
+        cmd = [
+            sys.executable, str(ROOT / "morphology_gpu.py"),
+            "--seg", str(seg),
+            "--registration", str(warped),
+            "--knee-side", case["knee_side"],
+            "--output", str(out / "MorphQuant.csv"),
+            "--save-meta-json", str(out / "MorphQuant_meta.json"),
+            "--export-coverage-surfaces",
+        ]
+        if os.getenv("KNEE_PROFILE_MORPH") == "1":
+            cmd.append("--profile")
+        run_command(cmd, log_path)
         for name in (
             "MorphQuant.csv", "MorphQuant_Compartments.csv", "FCL_Areas.csv",
             "MorphQuant_meta.json", "femur_coverage.vtp", "tibia_coverage.vtp",

@@ -387,8 +387,8 @@ Outputs per case: `MorphQuant.csv` (`4 metrics × 20 ROIs`), `MorphQuant_Compart
 #### 4. Desktop Visualization Workstation & API Server (`app/`)
 
 An integrated **FastAPI + PyQt5/VTK** desktop application (`app/`) wraps the canonical root scripts with zero duplicated algorithm code, featuring:
-- **`2D + 3D Full-Res` ensemble mode selection** & automatic `/health` capability discovery (GPU/CPU, weights, templates);
-- **3D coverage `dAB` defect highlighting** (toggleable red/green/gray), live opacity preview, 2D mouse-wheel slice scrolling, multi-color cartilage labels, and patient vs. template bone-contour overlays;
+- **`2D + 3D Full-Res` ensemble mode selection** with persistent `ModelCache`, in-memory probability ensembling, and automatic `/health` capability discovery (GPU/CPU, weights, templates);
+- **Simplified 3D cartilage coverage view** (green covered cartilage / gray remaining bone; full `dAB` & FCL data preserved in heatmaps and reports), live opacity preview, 2D mouse-wheel slice scrolling, multi-color cartilage labels, and patient vs. template bone-contour overlays;
 - **Interactive thickness & regional FCL heatmaps** with `vtkCellPicker` hover/click readouts and PNG screenshot export;
 - **3-tab quantitative report dialog** (AI-inferred **KL 0–4 ordinal grade probabilities & top drivers**, OA spatial biomarkers, `KL=0` radar chart, sortable 20-ROI table, compartment & `tAB/cAB/dAB` audit, CSV / A4 PDF / PNG export) and **structured registration QC**;
 - **Disk-persisted history & offline local case loader** for instant demos without a running server or GPU.

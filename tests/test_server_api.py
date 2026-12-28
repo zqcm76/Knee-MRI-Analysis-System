@@ -302,5 +302,156 @@ class ServerApiTests(unittest.TestCase):
             self.assertEqual(r_missing_tmpl.status_code, 400)
 
 
+from app.server import analysis_service, seg_profile, segment_service, server_app, timing
+
+
+class ServerHelpersTests(unittest.TestCase):
+    def test_timed_logs_ok_and_failed(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            log_path = Path(tmpdir) / "task.log"
+            with timing.timed("step", log_path):
+                pass
+            with self.assertRaises(RuntimeError):
+                with timing.timed("boom", log_path):
+                    raise RuntimeError("failure")
+            text = log_path.read_text(encoding="utf-8")
+            self.assertIn("[timing] step ", text)
+            self.assertIn(" ok", text)
+            self.assertIn("[timing] boom ", text)
+            self.assertIn(" failed", text)
+
+    def test_profile_prediction_noop_when_disabled(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            log_path = Path(tmpdir) / "seg.log"
+            prev_profiler = sys.getprofile()
+            with patch.dict("os.environ", {"KNEE_PROFILE_SEG": "0"}):
+                with seg_profile.profile_prediction("2d", log_path):
+                    self.assertIs(sys.getprofile(), prev_profiler)
+            self.assertFalse(log_path.exists())
+
+    def test_model_cache_reuse_in_memory_ensemble_and_eviction(self):
+        from types import SimpleNamespace
+
+        written = {}
+        load_counts = {}
+        fail_next = {"enabled": False}
+
+        class _DummyReader:
+            def read_images(self, paths):
+                return np.zeros((1, 2, 2, 2), dtype=np.float32), {"fake": True}
+
+            def write_seg(self, labels, target, properties):
+                written["labels"] = labels.copy()
+                Path(target).write_bytes(b"merged-seg")
+
+        class _DummyService:
+            def __init__(self, folder):
+                cfg = Path(folder).name
+                load_counts[cfg] = load_counts.get(cfg, 0) + 1
+                probs = np.zeros((2, 2, 2, 2), dtype=np.float32)
+                if cfg == "2d":
+                    probs[0] = 0.2
+                    probs[1] = 0.8
+                else:
+                    probs[0] = 0.6
+                    probs[1] = 0.4
+                self._probs = probs
+                self.predictor = SimpleNamespace(
+                    dataset_json={"labels": {"background": 0, "cartilage": 1}},
+                    network=SimpleNamespace(parameters=lambda: iter([SimpleNamespace(device="cpu")])),
+                    label_manager=SimpleNamespace(
+                        convert_probabilities_to_segmentation=lambda p: np.argmax(p, axis=0).astype(np.uint8)
+                    ),
+                    plans_manager=SimpleNamespace(image_reader_writer_class=_DummyReader),
+                )
+
+            def predict_probabilities(self, raw):
+                if fail_next["enabled"]:
+                    raise RuntimeError("boom")
+                return self._probs.copy()
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            base = Path(tmpdir)
+            raw = base / "image_0000.nii.gz"
+            raw.write_bytes(b"img")
+            folders = {"2d": base / "2d", "3d_fullres": base / "3d_fullres"}
+            log_path = base / "run.log"
+            cache = segment_service.ModelCache()
+
+            with (
+                patch.object(segment_service, "NNUNetPredictorService", _DummyService),
+                patch.dict("os.environ", {"KNEE_MEMORY_ENSEMBLE": "1", "KNEE_KEEP_MODELS_LOADED": "1"}),
+            ):
+                work1 = base / "work1"
+                work1.mkdir()
+                out1 = cache.predict(raw, folders, work1, log_path)
+                self.assertTrue(out1.is_file())
+                self.assertEqual(load_counts, {"2d": 1, "3d_fullres": 1})
+                # Mean probs: class0=0.4, class1=0.6 -> argmax is all 1s.
+                np.testing.assert_array_equal(written["labels"], np.ones((2, 2, 2), dtype=np.uint8))
+
+                work2 = base / "work2"
+                work2.mkdir()
+                out2 = cache.predict(raw, folders, work2, log_path)
+                self.assertTrue(out2.is_file())
+                self.assertEqual(load_counts, {"2d": 1, "3d_fullres": 1})
+                log_text = log_path.read_text(encoding="utf-8")
+                self.assertIn("load 2d", log_text)
+                self.assertIn("reuse 2d", log_text)
+
+                fail_next["enabled"] = True
+                work3 = base / "work3"
+                work3.mkdir()
+                with self.assertRaises(RuntimeError):
+                    cache.predict(raw, folders, work3, log_path)
+                self.assertNotIn(("2d", folders["2d"]), cache.models)
+                self.assertIn(("3d_fullres", folders["3d_fullres"]), cache.models)
+
+            fail_next["enabled"] = False
+            with (
+                patch.object(segment_service, "NNUNetPredictorService", _DummyService),
+                patch.dict("os.environ", {"KNEE_MEMORY_ENSEMBLE": "1", "KNEE_KEEP_MODELS_LOADED": "0"}),
+            ):
+                work4 = base / "work4"
+                work4.mkdir()
+                out4 = cache.predict(raw, folders, work4, log_path)
+                self.assertTrue(out4.is_file())
+                self.assertEqual(cache.models, {})
+
+    def test_morphometry_profile_flag_opt_in(self):
+        required_outputs = (
+            "MorphQuant.csv", "MorphQuant_Compartments.csv", "FCL_Areas.csv",
+            "MorphQuant_meta.json", "femur_coverage.vtp", "tibia_coverage.vtp",
+            "bone_coverage.vtp", "coverage_manifest.json",
+            "femur_thickness.vtp", "tibia_thickness.vtp", "thickness_manifest.json",
+        )
+        recorded = []
+
+        def fake_run_command(cmd, log_path, extra_env=None, prepend_paths=None):
+            recorded.append(list(cmd))
+            out_dir = Path(cmd[cmd.index("--output") + 1]).parent
+            for name in required_outputs:
+                (out_dir / name).write_text("ok", encoding="utf-8")
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            case_dir = Path(tmpdir)
+            (case_dir / "case.json").write_text(json.dumps({"knee_side": "right"}), encoding="utf-8")
+            log_path = case_dir / "task.log"
+            with (
+                patch.object(analysis_service, "validate_grid"),
+                patch.object(analysis_service, "run_command", side_effect=fake_run_command),
+            ):
+                with patch.dict("os.environ", {}, clear=False):
+                    import os
+                    os.environ.pop("KNEE_PROFILE_MORPH", None)
+                    analysis_service.run_stage(case_dir, "morphometry", log_path, models=None)
+                with patch.dict("os.environ", {"KNEE_PROFILE_MORPH": "1"}):
+                    analysis_service.run_stage(case_dir, "morphometry", log_path, models=None)
+
+        self.assertEqual(len(recorded), 2)
+        self.assertNotIn("--profile", recorded[0])
+        self.assertIn("--profile", recorded[1])
+
+
 if __name__ == "__main__":
     unittest.main()

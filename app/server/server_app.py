@@ -298,8 +298,8 @@ def execute_task(task_id: str, path: Path, stages: list, seg_mode: Optional[str]
                         meta["seg_mode"] = seg_mode
                     meta["last_task_id"] = task_id
                     write_case_meta(path, meta)
-            with lock:
-                tasks[task_id].update(status="completed", stage=None)
+        with lock:
+            tasks[task_id].update(status="completed", stage=None)
     except Exception as exc:
         with lock:
             tasks[task_id].update(status="failed", error=str(exc))
