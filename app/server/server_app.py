@@ -16,6 +16,8 @@ from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFi
 from fastapi.responses import FileResponse
 
 from . import analysis_service
+from .segment_service import ModelCache
+from .timing import timed
 
 STAGES = ("segmentation", "registration", "morphometry")
 STAGE_REQUIRED_FILES = {
@@ -108,8 +110,12 @@ async def lifespan(app):
     _data_dir().mkdir(parents=True, exist_ok=True)
     restore_persisted_cases()
     app.state.pool = ThreadPoolExecutor(max_workers=1)
-    yield
-    app.state.pool.shutdown(wait=True)
+    app.state.models = ModelCache()
+    try:
+        yield
+    finally:
+        app.state.pool.shutdown(wait=True)
+        app.state.models.clear()
 
 
 app = FastAPI(title="Knee MRI Analysis API", lifespan=lifespan)
@@ -270,25 +276,30 @@ def create_case(
     }
 
 
-def execute_task(task_id: str, path: Path, stages: list, seg_mode: Optional[str]) -> None:
+def execute_task(task_id: str, path: Path, stages: list, seg_mode: Optional[str], models: ModelCache) -> None:
     case_id = path.name
+    log_path = path / f"{task_id}.log"
     try:
-        for stage in stages:
+        with timed('task.total', log_path):
+            for stage in stages:
+                with lock:
+                    tasks[task_id].update(status="running", stage=stage)
+
+                with timed(f'{stage}', log_path):
+                    analysis_service.run_stage(
+                        path, stage, log_path=log_path, seg_mode=seg_mode, models=models
+                    )
+
+                with lock:
+                    case_states[case_id]["done"].add(stage)
+                    meta = read_case_meta(path)
+                    meta["done"] = _ordered_stages(case_states[case_id]["done"])
+                    if stage == "segmentation" and seg_mode:
+                        meta["seg_mode"] = seg_mode
+                    meta["last_task_id"] = task_id
+                    write_case_meta(path, meta)
             with lock:
-                tasks[task_id].update(status="running", stage=stage)
-            analysis_service.run_stage(
-                path, stage, path / f"{task_id}.log", seg_mode=seg_mode
-            )
-            with lock:
-                case_states[case_id]["done"].add(stage)
-                meta = read_case_meta(path)
-                meta["done"] = _ordered_stages(case_states[case_id]["done"])
-                if stage == "segmentation" and seg_mode:
-                    meta["seg_mode"] = seg_mode
-                meta["last_task_id"] = task_id
-                write_case_meta(path, meta)
-        with lock:
-            tasks[task_id].update(status="completed", stage=None)
+                tasks[task_id].update(status="completed", stage=None)
     except Exception as exc:
         with lock:
             tasks[task_id].update(status="failed", error=str(exc))
@@ -361,7 +372,7 @@ def start_task(
             "error": None,
         }
         state["active"] = task_id
-        request.app.state.pool.submit(execute_task, task_id, path, stages, resolved_mode)
+        request.app.state.pool.submit(execute_task, task_id, path, stages, resolved_mode, request.app.state.models)
     return {
         "task_id": task_id,
         "status": "queued",

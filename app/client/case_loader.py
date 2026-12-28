@@ -17,10 +17,8 @@ if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
 
-def coverage_palette(highlight_defect: bool = True) -> np.ndarray:
-    """Return (3, 3) uint8 RGB palette for coverage_class: 0=unassessed, 1=covered, 2=dAB."""
-    if highlight_defect:
-        return np.array([[180, 180, 180], [45, 190, 80], [230, 50, 50]], dtype=np.uint8)
+def coverage_palette() -> np.ndarray:
+    """Keep the three data classes, displaying only covered cartilage in green."""
     return np.array([[180, 180, 180], [45, 190, 80], [180, 180, 180]], dtype=np.uint8)
 
 

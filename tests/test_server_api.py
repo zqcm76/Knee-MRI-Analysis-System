@@ -145,7 +145,7 @@ class ServerApiTests(unittest.TestCase):
             self.assertEqual(list(self.data_dir.iterdir()), [])
 
     def test_task_execution_persistence_and_restart_recovery(self):
-        def fake_run_stage(case_dir: Path, stage: str, log_path: Path, seg_mode=None):
+        def fake_run_stage(case_dir: Path, stage: str, log_path: Path, seg_mode=None, models=None):
             with log_path.open("a", encoding="utf-8") as log:
                 log.write(f"RUNNING {stage} mode={seg_mode}\n")
             if stage == "segmentation":

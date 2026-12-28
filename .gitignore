@@ -27,3 +27,10 @@ __pycache__/
 *.py[cod]
 .venv/
 venv/
+
+# Local workspace
+*.code-workspace
+
+#bat
+Start_client.bat
+Start_server.bat

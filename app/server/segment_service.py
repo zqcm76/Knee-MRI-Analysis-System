@@ -1,33 +1,14 @@
 import os
 from pathlib import Path
-
+from .timing import timed
+from .seg_profile import profile_prediction
 
 class NNUNetPredictorService:
-    def __init__(self):
+    def __init__(self, model_folder):
         import torch
         from nnunetv2.inference.predict_from_raw_data import nnUNetPredictor
 
-        root = Path(__file__).resolve().parents[2]
-        seg_config = os.environ.get("KNEE_SEG_CONFIG", "2d")
-        configured = os.environ.get("KNEE_MODEL_DIR")
-        nnunet_results = os.environ.get("nnUNet_results")
-        if configured:
-            self.model_folder = Path(configured)
-            if not self.model_folder.is_absolute():
-                self.model_folder = root / self.model_folder
-        elif nnunet_results:
-            self.model_folder = (
-                Path(nnunet_results)
-                / "Dataset001_KneeSeg"
-                / f"nnUNetTrainer__nnUNetPlans__{seg_config}"
-            )
-        else:
-            self.model_folder = (
-                root
-                / "nnUNet_results"
-                / "Dataset001_KneeSeg"
-                / f"nnUNetTrainer__nnUNetPlans__{seg_config}"
-            )
+        self.model_folder = model_folder
         for relative in ("dataset.json", "plans.json", "fold_all/checkpoint_final.pth"):
             if not (self.model_folder / relative).is_file():
                 raise FileNotFoundError(f"缺少 nnU-Net 模型文件：{self.model_folder / relative}")
@@ -43,7 +24,13 @@ class NNUNetPredictorService:
         )
         print("模型加载完成", flush=True)
 
-    def predict_from_files(self, input_paths, output_folder):
+    def predict_probabilities(self, raw):
+        results = self.predictor.predict_from_files_sequential(
+            [[str(raw)]], None, save_probabilities=True, overwrite=True
+        )
+        return results[0][1]
+
+    def predict_from_files(self, input_paths, output_folder, probabilities=False):
         output = Path(output_folder)
         output.mkdir(parents=True, exist_ok=True)
         expected = []
@@ -57,9 +44,8 @@ class NNUNetPredictorService:
             if not name.endswith("_0000.nii.gz"):
                 raise ValueError("首通道文件名必须以 _0000.nii.gz 结尾")
             expected.append(output / (name[:-12] + ".nii.gz"))
-        self.predictor.predict_from_files(
-            input_paths, str(output), save_probabilities=False, overwrite=True,
-            num_processes_segmentation_export=1, num_processes_preprocessing=1,
+        self.predictor.predict_from_files_sequential(
+            input_paths, str(output), save_probabilities=probabilities, overwrite=True,
         )
         for path in expected:
             if not path.is_file() or path.stat().st_size == 0:
@@ -67,4 +53,84 @@ class NNUNetPredictorService:
         return [str(path) for path in expected]
 
 
-predictor_service = NNUNetPredictorService()
+
+class ModelCache:
+    """One cache per FastAPI lifespan. The single task worker serializes calls."""
+    def __init__(self):
+        self.models = {}
+
+    def clear(self):
+        self.models.clear()
+
+    def predict(self, raw, folders, work, log_path):
+        def log(message):
+            line = f"[seg pid={os.getpid()}] {message}"
+            print(line, flush=True)
+            with log_path.open("a", encoding="utf-8") as stream:
+                print(line, file=stream)
+
+        ensemble = len(folders) > 1
+        memory = ensemble and os.getenv("KNEE_MEMORY_ENSEMBLE", "1") == "1"
+        average = None
+        first = None
+        inputs = []
+        for cfg, folder in folders.items():
+            key = (cfg, folder)
+            if key not in self.models:
+                log(f"load {cfg}")
+                with timed(f"seg.{cfg}.load", log_path):
+                    self.models[key] = NNUNetPredictorService(folder)
+            else:
+                log(f"reuse {cfg}")
+            model = self.models[key]
+            output = work / cfg
+            try:
+                with profile_prediction(cfg, log_path), timed(f"seg.{cfg}.predict", log_path):
+                    if memory:
+                        probs = model.predict_probabilities(raw)
+                    else:
+                        model.predict_from_files([[str(raw)]], output, probabilities=ensemble)
+                device = next(model.predictor.network.parameters()).device
+                log(f"{cfg} weights={device}")
+            except Exception:
+                self.models.pop(key, None)
+                raise
+            if memory:
+                with timed(f"seg.{cfg}.accumulate", log_path):
+                    if average is None:
+                        first = model.predictor
+                        average = probs.astype("float32", copy=False)
+                    else:
+                        if (probs.shape != average.shape or
+                                first.dataset_json["labels"] != model.predictor.dataset_json["labels"]):
+                            raise ValueError("Ensemble shape or label mismatch")
+                        average += probs
+                    del probs
+            elif ensemble:
+                inputs.append(str(output / "image.npz"))
+        if memory:
+            output = work / "merged"
+            output.mkdir()
+            target = output / "image.nii.gz"
+            with timed("seg.ensemble.finalize_write", log_path):
+                average /= len(folders)
+                labels = first.label_manager.convert_probabilities_to_segmentation(average)
+                del average
+                reader = first.plans_manager.image_reader_writer_class()
+                image, properties = reader.read_images([str(raw)])
+                if labels.shape != image.shape[1:]:
+                    raise ValueError("Ensemble and input grid size mismatch")
+                del image
+                reader.write_seg(labels, str(target), properties)
+            return target
+        if ensemble:
+            from nnunetv2.ensembling.ensemble import merge_files
+            output = work / "merged"
+            log("ensemble 2d + 3d_fullres")
+            output.mkdir()
+            first = self.models[next(iter(folders.items()))].predictor
+            with timed("seg.ensemble.merge", log_path):
+                merge_files(inputs, str(output / "image"), ".nii.gz",
+                            first.plans_manager.image_reader_writer_class(),
+                            first.label_manager)
+        return output / "image.nii.gz"

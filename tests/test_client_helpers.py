@@ -36,12 +36,10 @@ def _write_dummy_morph(path: Path) -> None:
 
 class ClientHelperTests(unittest.TestCase):
     def test_coverage_palette(self):
-        pal_on = coverage_palette(True)
-        pal_off = coverage_palette(False)
-        np.testing.assert_array_equal(pal_on[2], [230, 50, 50])
-        np.testing.assert_array_equal(pal_off[2], [180, 180, 180])
-        np.testing.assert_array_equal(pal_on[1], [45, 190, 80])
-        np.testing.assert_array_equal(pal_off[1], [45, 190, 80])
+        palette = coverage_palette()
+        np.testing.assert_array_equal(palette[0], [180, 180, 180])
+        np.testing.assert_array_equal(palette[2], palette[0])
+        np.testing.assert_array_equal(palette[1], [45, 190, 80])
 
     def test_format_pick_readout(self):
         arrays = {
