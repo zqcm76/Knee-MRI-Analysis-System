@@ -9,13 +9,17 @@ from scipy import ndimage
 
 if __package__:
     from .case_loader import (
+        compute_window_level,
         coverage_palette,
+        roi20_palette,
         voxel_to_reslice_plane,
         voxel_to_world_ras,
     )
 else:
     from case_loader import (
+        compute_window_level,
         coverage_palette,
+        roi20_palette,
         voxel_to_reslice_plane,
         voxel_to_world_ras,
     )
@@ -74,7 +78,13 @@ def world_matrix(volume):
 def create_surface_actors(volume, labels=range(1, 6)):
     """Return label -> Actor. Exact 0.5 boundary, no geometry smoothing."""
     actors = {}
-    colors = [(0.9, .2, .2), (.2, .9, .2), (.2, .35, .95), (.9, .9, .2), (.9, .5, .1)]
+    colors = [
+        (0.84, 0.80, 0.72),  # femur bone: ivory
+        (0.18, 0.84, 0.48),  # femoral cartilage: emerald
+        (0.62, 0.74, 0.86),  # tibia bone: cool slate-blue
+        (0.94, 0.84, 0.24),  # medial tibial cartilage: warm yellow
+        (0.26, 0.76, 0.94),  # lateral tibial cartilage: sky cyan
+    ]
     for label in labels:
         threshold = vtk.vtkImageThreshold()
         threshold.SetInputData(volume.image)
@@ -181,6 +191,58 @@ def load_coverage_actors(path):
     return actors
 
 
+def load_roi20_actors(femur_vtp_path, tibia_vtp_path):
+    """Load femur/tibia thickness VTPs colored by categorical 20-subregion roi_id (non-red)."""
+    from pathlib import Path
+
+    palette = roi20_palette()
+    actors = {}
+    for path, bone_label in ((femur_vtp_path, 1), (tibia_vtp_path, 3)):
+        if not path or not Path(path).is_file():
+            continue
+        reader = vtk.vtkXMLPolyDataReader()
+        reader.SetFileName(str(path))
+        reader.Update()
+        poly = reader.GetOutput()
+        n = poly.GetNumberOfCells()
+        if reader.GetErrorCode() or n == 0 or poly.GetNumberOfPolys() != n:
+            continue
+        roi_arr = poly.GetCellData().GetArray("roi_id")
+        if roi_arr is None or roi_arr.GetNumberOfComponents() != 1 or roi_arr.GetNumberOfTuples() != n:
+            continue
+        roi_vals = vtk_to_numpy(roi_arr).copy().astype(np.int32)
+        if not np.isin(roi_vals, range(21)).all():
+            continue
+        surface = vtk.vtkPolyData()
+        surface.DeepCopy(poly)
+        rgb = palette[roi_vals]
+        colors = numpy_to_vtk(rgb, deep=True)
+        colors.SetName("roi20_rgb")
+        surface.GetCellData().RemoveArray("roi20_rgb")
+        surface.GetCellData().AddArray(colors)
+
+        mapper = vtk.vtkPolyDataMapper()
+        mapper.SetInputData(surface)
+        mapper.SetScalarModeToUseCellFieldData()
+        mapper.SelectColorArray("roi20_rgb")
+        mapper.SetColorModeToDirectScalars()
+        mapper.ScalarVisibilityOn()
+        actor = vtk.vtkActor()
+        actor.SetMapper(mapper)
+        actor.GetProperty().SetOpacity(1.0)
+        actor.GetProperty().SetAmbient(0.40)
+        actor.GetProperty().SetDiffuse(0.60)
+        actor._roi_surface = surface
+        pick_arrays = {"roi_id": roi_vals}
+        for key in ("coverage_class", "thickness_mm", "thickness_valid", "fcl_percent", "fcl_valid"):
+            arr = surface.GetCellData().GetArray(key)
+            if arr is not None and arr.GetNumberOfTuples() == n:
+                pick_arrays[key] = vtk_to_numpy(arr).copy()
+        actor._roi_arrays = pick_arrays
+        actors[bone_label] = actor
+    return actors
+
+
 def create_slice_actors(volume):
     """Reference-grid central slices; oblique acquisitions remain grid-aligned."""
     center = (np.asarray(volume.shape) // 2) * volume.spacing
@@ -239,6 +301,51 @@ def reset_slice_window_level(slice_actors):
         if hasattr(actor, "_default_window") and hasattr(actor, "_default_level"):
             actor.GetProperty().SetColorWindow(actor._default_window)
             actor.GetProperty().SetColorLevel(actor._default_level)
+
+
+def adjust_slice_window_level(slice_actors, dx, dy):
+    """Synchronously adjust window/level across all 2D slice actors from mouse drag."""
+    if not slice_actors:
+        return None
+    first = next(iter(slice_actors.values()))
+    prop = first.GetProperty()
+    base_w = getattr(first, "_default_window", prop.GetColorWindow())
+    new_w, new_l = compute_window_level(prop.GetColorWindow(), prop.GetColorLevel(), dx, dy, base_w)
+    for actor in slice_actors.values():
+        actor.GetProperty().SetColorWindow(new_w)
+        actor.GetProperty().SetColorLevel(new_l)
+    return (new_w, new_l)
+
+
+def center_slice_camera_on_voxel(renderer, axis, volume, indices):
+    """Pan a 2D slice camera so the given voxel sits at the viewport center (preserving zoom)."""
+    if renderer is None or volume is None:
+        return
+    u, v = voxel_to_reslice_plane(axis, indices, volume.shape, volume.spacing)
+    cam = renderer.GetActiveCamera()
+    pos = cam.GetPosition()
+    cam.SetFocalPoint(u, v, 0.0)
+    cam.SetPosition(u, v, pos[2])
+    renderer.ResetCameraClippingRange()
+
+
+def nudge_3d_camera(renderer, direction, step_deg=10.0):
+    """Orbit the 3D perspective camera by a fixed angle step (Mimics arrow-key orbit)."""
+    if renderer is None:
+        return
+    cam = renderer.GetActiveCamera()
+    step = float(step_deg)
+    if direction == "left":
+        cam.Azimuth(-step)
+    elif direction == "right":
+        cam.Azimuth(step)
+    elif direction == "up":
+        cam.Elevation(step)
+        cam.OrthogonalizeViewUp()
+    elif direction == "down":
+        cam.Elevation(-step)
+        cam.OrthogonalizeViewUp()
+    renderer.ResetCameraClippingRange()
 
 
 def create_template_overlays(volume, base_actors):

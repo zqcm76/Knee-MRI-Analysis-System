@@ -6,6 +6,7 @@ Kept strictly free of PyQt5 and VTK imports so it can be unit-tested headlessly.
 from __future__ import annotations
 
 import json
+import math
 import sys
 from pathlib import Path
 from typing import Any, Dict, Mapping, Optional, Sequence, Tuple
@@ -16,10 +17,108 @@ _ROOT = Path(__file__).resolve().parents[2]
 if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
+try:
+    from clinical_report import ROIS, ROI_ZH_NAMES, roi_zh
+except Exception:
+    ROIS = [
+        "aMFC", "ecMFC", "ccMFC", "icMFC", "pMFC",
+        "aLFC", "ecLFC", "ccLFC", "icLFC", "pLFC",
+        "aMTC", "eMTC", "pMTC", "iMTC", "cMTC",
+        "aLTC", "eLTC", "pLTC", "iLTC", "cLTC",
+    ]
+    ROI_ZH_NAMES = {
+        "aMFC": "内侧股骨前区",
+        "ecMFC": "内侧股骨中央外缘区",
+        "ccMFC": "内侧股骨中央核心区",
+        "icMFC": "内侧股骨中央内缘区",
+        "pMFC": "内侧股骨后区",
+        "aLFC": "外侧股骨前区",
+        "ecLFC": "外侧股骨中央外缘区",
+        "ccLFC": "外侧股骨中央核心区",
+        "icLFC": "外侧股骨中央内缘区",
+        "pLFC": "外侧股骨后区",
+        "aMTC": "内侧胫骨前区",
+        "eMTC": "内侧胫骨外缘区",
+        "pMTC": "内侧胫骨后区",
+        "iMTC": "内侧胫骨内缘区",
+        "cMTC": "内侧胫骨中央区",
+        "aLTC": "外侧胫骨前区",
+        "eLTC": "外侧胫骨外缘区",
+        "pLTC": "外侧胫骨后区",
+        "iLTC": "外侧胫骨内缘区",
+        "cLTC": "外侧胫骨中央区",
+    }
+
+    def roi_zh(code: Optional[str]) -> str:
+        if not code:
+            return "—"
+        return ROI_ZH_NAMES.get(str(code), str(code))
+
 
 def coverage_palette() -> np.ndarray:
     """Keep the three data classes, displaying only covered cartilage in green."""
     return np.array([[180, 180, 180], [45, 190, 80], [180, 180, 180]], dtype=np.uint8)
+
+
+def roi20_palette() -> np.ndarray:
+    """21-entry categorical palette (0=unassessed gray, 1..20=non-red anatomical ROIs)."""
+    return np.array([
+        [175, 178, 184],  # 0: unassessed / outside ROI
+        # MFC (1..5): blues / cyans / indigo
+        [56, 118, 214],   # 1: aMFC
+        [72, 168, 232],   # 2: ecMFC
+        [24, 200, 214],   # 3: ccMFC
+        [82, 92, 206],    # 4: icMFC
+        [136, 172, 236],  # 5: pMFC
+        # LFC (6..10): teals / greens / mint / lime
+        [26, 162, 138],   # 6: aLFC
+        [56, 196, 118],   # 7: ecLFC
+        [118, 216, 152],  # 8: ccLFC
+        [18, 126, 116],   # 9: icLFC
+        [138, 204, 72],   # 10: pLFC
+        # MTC (11..15): purples / lavender / cerulean
+        [118, 92, 212],   # 11: aMTC
+        [156, 126, 224],  # 12: eMTC
+        [78, 138, 198],   # 13: pMTC
+        [94, 72, 176],    # 14: iMTC
+        [132, 192, 228],  # 15: cMTC
+        # LTC (16..20): muted golds / ochre / sage / sand
+        [204, 172, 64],   # 16: aLTC
+        [218, 198, 108],  # 17: eLTC
+        [168, 186, 124],  # 18: pLTC
+        [164, 142, 72],   # 19: iLTC
+        [188, 214, 138],  # 20: cLTC
+    ], dtype=np.uint8)
+
+
+def thickness_palette_rgb(fraction: Any) -> np.ndarray:
+    """Non-red sequential colormap for cartilage thickness (thin blue -> teal -> green -> thick yellow)."""
+    x = np.clip(np.asarray(fraction, dtype=float), 0.0, 1.0)
+    stops = np.array([
+        [28, 62, 145],
+        [32, 132, 182],
+        [28, 178, 158],
+        [104, 210, 108],
+        [248, 232, 72],
+    ], dtype=float)
+    anchors = np.linspace(0.0, 1.0, len(stops))
+    rgb = np.stack([np.interp(x, anchors, stops[:, ch]) for ch in range(3)], axis=-1)
+    return np.rint(rgb).astype(np.uint8)
+
+
+def fcl_severity_rgb(fraction: Any) -> np.ndarray:
+    """Severity ramp for FCL 0-100%: green (0%) -> yellow-green -> amber -> orange -> crimson (100%)."""
+    x = np.clip(np.asarray(fraction, dtype=float), 0.0, 1.0)
+    anchors = np.array([0.0, 0.05, 0.20, 0.50, 1.0], dtype=float)
+    stops = np.array([
+        [45, 185, 110],
+        [160, 210, 80],
+        [245, 195, 55],
+        [240, 115, 35],
+        [215, 32, 52],
+    ], dtype=float)
+    rgb = np.stack([np.interp(x, anchors, stops[:, ch]) for ch in range(3)], axis=-1)
+    return np.rint(rgb).astype(np.uint8)
 
 
 def format_pick_readout(
@@ -43,9 +142,11 @@ def format_pick_readout(
         if rid > 0:
             entry = (regional_fcl or {}).get(str(rid))
             if isinstance(entry, Mapping) and entry.get("name"):
-                roi_name = str(entry["name"])
+                roi_name = roi_zh(str(entry["name"]))
+            elif 1 <= rid <= len(ROIS):
+                roi_name = roi_zh(ROIS[rid - 1])
             else:
-                roi_name = f"ROI {rid}"
+                roi_name = f"分区 {rid}"
 
     if cov == 2:
         status_txt = "估计全层缺损 (dAB)"
@@ -189,6 +290,94 @@ def format_cursor_readout(
         lbl = int(seg_label)
         parts.append(f"组织 {TISSUE_LABEL_NAMES.get(lbl, f'标签 {lbl}')}")
     return "  |  ".join(parts)
+
+
+def step_voxel_in_view(
+    axis: str,
+    direction: str,
+    current_indices: Sequence[int],
+    shape: Sequence[int],
+    step: int = 1,
+) -> Tuple[int, int, int]:
+    """Step voxel indices according to a 2D slice view's orientation (ITK-SNAP convention)."""
+    if axis not in ("x", "y", "z"):
+        raise ValueError(f"Unsupported slice axis: {axis}")
+    sh = (int(shape[0]), int(shape[1]), int(shape[2]))
+    ix, iy, iz = int(current_indices[0]), int(current_indices[1]), int(current_indices[2])
+    s = max(1, int(step))
+    axis_dim = {"x": 0, "y": 1, "z": 2}[axis]
+    # In-plane (u_dim, v_dim) matches vtk_loader.create_slice_actors direction cosines.
+    u_dim, v_dim = {"x": (1, 2), "y": (0, 2), "z": (0, 1)}[axis]
+    coords = [ix, iy, iz]
+    if direction == "right":
+        coords[u_dim] += s
+    elif direction == "left":
+        coords[u_dim] -= s
+    elif direction == "up":
+        coords[v_dim] += s
+    elif direction == "down":
+        coords[v_dim] -= s
+    elif direction == "next":
+        coords[axis_dim] += s
+    elif direction == "prev":
+        coords[axis_dim] -= s
+    elif direction == "first":
+        coords[axis_dim] = 0
+    elif direction == "last":
+        coords[axis_dim] = sh[axis_dim] - 1
+    else:
+        raise ValueError(f"Unsupported navigation direction: {direction}")
+    return (
+        max(0, min(sh[0] - 1, coords[0])),
+        max(0, min(sh[1] - 1, coords[1])),
+        max(0, min(sh[2] - 1, coords[2])),
+    )
+
+
+def compute_window_level(
+    window: float,
+    level: float,
+    dx: float,
+    dy: float,
+    base_window: float,
+) -> Tuple[float, float]:
+    """Adjust MRI window/level from mouse drag (Mimics/PACS: horiz=brightness, vert=contrast)."""
+    bw = max(1.0, float(base_window))
+    new_level = float(level) - float(dx) * bw * 0.004
+    scale = math.exp(max(-3.0, min(3.0, float(dy) * 0.008)))
+    lo = max(1.0, bw * 0.02)
+    hi = max(10.0, bw * 10.0)
+    new_window = max(lo, min(hi, float(window) * scale))
+    return (new_window, new_level)
+
+
+CLINICAL_SHORTCUTS: Tuple[Tuple[str, str, str], ...] = (
+    ("鼠标导航 (2D)", "左键点击 / 拖动", "十字线定位并同步三视图切片（ITK-SNAP）"),
+    ("鼠标导航 (2D)", "左键双击", "最大化当前二维视图 / 恢复四视图（PACS / Mimics）"),
+    ("鼠标导航 (2D)", "中键拖动 / Shift+左键", "平移当前二维视图（Mimics / ITK-SNAP）"),
+    ("鼠标导航 (2D)", "右键拖动", "调节窗宽窗位：左右亮度、上下对比度（Mimics / PACS）"),
+    ("鼠标导航 (2D)", "Ctrl+右键上下拖 / Ctrl+滚轮", "平滑放大 / 缩小当前视图（Mimics）"),
+    ("鼠标导航 (2D)", "滚轮 / Shift+滚轮", "逐层切换切片（±1 层 / ±5 层）"),
+    ("鼠标导航 (3D)", "左键拖动 / 中键拖动 / 滚轮", "旋转 / 平移 / 缩放三维模型"),
+    ("鼠标导航 (3D)", "Ctrl+左键点击表面", "拾取三维点并同步三视图切片与亚区读数"),
+    ("布局与视角", "Space", "最大化鼠标悬停或当前视图 / 恢复四视图（Mimics）"),
+    ("布局与视角", "Esc", "恢复四视图网格布局"),
+    ("布局与视角", "Ctrl+F / R", "所有视图适应窗口并重置三维视角（ITK-SNAP / VTK）"),
+    ("布局与视角", "Ctrl++ / Ctrl+-", "放大 / 缩小鼠标悬停视图"),
+    ("布局与视角", "Ctrl+I / Ctrl+0", "重置 MRI 窗宽窗位至默认百分位（ITK-SNAP）"),
+    ("切片与十字线", "↑ ↓ ← → / Shift+方向键", "二维视图内移动十字线 ±1 / ±5 体素；三维视图旋转视角"),
+    ("切片与十字线", "PgUp / PgDn / [ / ]", "前/后切换切片（Shift+PgUp/PgDn 为 ±5 层）"),
+    ("切片与十字线", "Home / End", "跳转至首层 / 末层切片"),
+    ("切片与十字线", "X / Shift+X", "显示 / 隐藏三视图十字线（ITK-SNAP）"),
+    ("切片与十字线", "C", "将三视图居中对齐到当前十字线位置（ITK-SNAP）"),
+    ("图层与透明度", "S", "显示 / 隐藏患者软骨分割叠加（ITK-SNAP）"),
+    ("图层与透明度", "A / D", "降低 / 提高患者软骨分割不透明度 ±10%（ITK-SNAP）"),
+    ("图层与透明度", "W", "显示 / 隐藏模板软骨参考叠加（ITK-SNAP）"),
+    ("图层与透明度", "Q / E", "降低 / 提高模板软骨参考不透明度 ±10%（ITK-SNAP）"),
+    ("图层与透明度", "B", "显示 / 隐藏二维骨骼配准轮廓"),
+    ("三维模式与功能", "1 / 2 / 3", "切换 20 亚区 / 软骨覆盖 / 分割模型"),
+    ("三维模式与功能", "Ctrl+O / Ctrl+R / F1", "打开 MRI / 查看指标报告 / 打开快捷键说明"),
+)
 
 
 def _first_existing(*candidates: Path) -> Optional[Path]:

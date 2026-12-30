@@ -420,7 +420,7 @@ def run_stage(
     elif stage == "morphometry":
         validate_grid(seg, warped)
         out.mkdir(exist_ok=True)
-        for stale in ("clinical_report.pdf", "clinical_report.png"):
+        for stale in ("clinical_report.pdf", "clinical_report.png", "clinical_report.version"):
             p_stale = out / stale
             if p_stale.exists():
                 p_stale.unlink()
@@ -449,23 +449,33 @@ def run_stage(
         raise ValueError("未知阶段")
 
 
-def ensure_clinical_report(case_dir: Path) -> tuple[Path, Path]:
-    """Return (pdf_path, png_path), generating the A4 report on demand if missing."""
+def ensure_clinical_report(case_dir: Path, force: bool = False) -> tuple[Path, Path]:
+    """Return (pdf_path, png_path), regenerating if missing or older than report template/source."""
     out = case_dir / "morphometry"
     pdf_path = out / "clinical_report.pdf"
     png_path = out / "clinical_report.png"
-    if (
-        pdf_path.is_file() and pdf_path.stat().st_size > 0
-        and png_path.is_file() and png_path.stat().st_size > 0
-    ):
-        return pdf_path, png_path
+    ver_path = out / "clinical_report.version"
 
     if str(ROOT) not in sys.path:
         sys.path.insert(0, str(ROOT))
-    from clinical_report import generate_clinical_report
+    import clinical_report
+
+    expected_ver = getattr(clinical_report, "REPORT_TEMPLATE_VERSION", "zh_v2")
+    src_mtime = Path(clinical_report.__file__).stat().st_mtime
+    cache_ok = (
+        not force
+        and pdf_path.is_file() and pdf_path.stat().st_size > 0
+        and png_path.is_file() and png_path.stat().st_size > 0
+        and ver_path.is_file()
+        and ver_path.read_text(encoding="utf-8").strip() == expected_ver
+        and pdf_path.stat().st_mtime >= src_mtime
+        and png_path.stat().st_mtime >= src_mtime
+    )
+    if cache_ok:
+        return pdf_path, png_path
 
     case = json.loads((case_dir / "case.json").read_text(encoding="utf-8"))
-    generate_clinical_report(
+    clinical_report.generate_clinical_report(
         image_path=case_dir / "input" / "image_0000.nii.gz",
         seg_path=case_dir / "segmentation" / "image.nii.gz",
         warped_seg_path=case_dir / "registration" / "warped_template_seg.nii.gz",
@@ -481,4 +491,5 @@ def ensure_clinical_report(case_dir: Path) -> tuple[Path, Path]:
         knee_side=str(case.get("knee_side") or "right"),
         seg_mode=case.get("seg_mode"),
     )
+    ver_path.write_text(expected_ver + "\n", encoding="utf-8")
     return pdf_path, png_path

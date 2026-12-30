@@ -1,8 +1,19 @@
 from PyQt5 import QtWidgets
 from PyQt5.QtCore import QEvent, QObject, Qt, pyqtSignal
+from PyQt5.QtGui import QCursor
 
 import vtkmodules.all as vtk
 from vtkmodules.qt.QVTKRenderWindowInteractor import QVTKRenderWindowInteractor
+
+
+_VTK_BLOCKED_KEYS = {
+    Qt.Key_Q, Qt.Key_E, Qt.Key_W, Qt.Key_S, Qt.Key_A, Qt.Key_D,
+    Qt.Key_R, Qt.Key_C, Qt.Key_X, Qt.Key_B, Qt.Key_P,
+    Qt.Key_1, Qt.Key_2, Qt.Key_3, Qt.Key_Space,
+    Qt.Key_Left, Qt.Key_Right, Qt.Key_Up, Qt.Key_Down,
+    Qt.Key_PageUp, Qt.Key_PageDown, Qt.Key_Home, Qt.Key_End,
+    Qt.Key_BracketLeft, Qt.Key_BracketRight,
+}
 
 
 _HEADER_BTN_STYLE = """
@@ -44,7 +55,7 @@ def _qt_to_vtk_display(widget, event):
 
 
 class _SliceInteractionFilter(QObject):
-    """Handle mouse-wheel slice scrolling, Ctrl+wheel zoom, and left-click/drag MPR sync."""
+    """ITK-SNAP/Mimics 2D controls: LMB crosshair, RMB W/L, Ctrl+RMB zoom, MMB pan, Wheel slice."""
 
     def __init__(self, view_grid, axis, slider, widget, parent=None):
         super().__init__(parent)
@@ -53,24 +64,74 @@ class _SliceInteractionFilter(QObject):
         self.slider = slider
         self.widget = widget
         self._dragging = False
+        self._wl_dragging = False
+        self._zoom_dragging = False
+        self._last_pos = None
 
     def eventFilter(self, obj, event):
         etype = event.type()
+        if etype in (QEvent.Enter, QEvent.MouseButtonPress, QEvent.Wheel):
+            self.view_grid.last_active_key = self.axis
+
+        if etype == QEvent.KeyPress and event.key() in _VTK_BLOCKED_KEYS:
+            return True
+
         if etype == QEvent.Wheel and self.slider.isEnabled():
             delta = event.angleDelta().y()
             if delta != 0:
-                if event.modifiers() & Qt.ControlModifier:
+                mods = event.modifiers()
+                if mods & Qt.ControlModifier:
                     factor = 1.2 if delta > 0 else (1.0 / 1.2)
                     self.view_grid.zoom_requested.emit(self.axis, factor)
                     return True
-                step = 1 if delta > 0 else -1
+                step_mag = 5 if (mods & Qt.ShiftModifier) else 1
+                step = step_mag if delta > 0 else -step_mag
                 new_val = max(
                     self.slider.minimum(),
                     min(self.slider.maximum(), self.slider.value() + step),
                 )
                 self.slider.setValue(new_val)
                 return True
-        if self.view_grid.crosshair_enabled and self.slider.isEnabled():
+
+        if etype == QEvent.MouseButtonDblClick and event.button() == Qt.LeftButton and event.modifiers() == Qt.NoModifier:
+            self.view_grid.toggle_maximize(self.axis)
+            return True
+
+        # Right-button drag: plain = Window/Level (Mimics/PACS); Ctrl+RMB = smooth Zoom (Mimics)
+        if etype == QEvent.MouseButtonPress and event.button() == Qt.RightButton:
+            mods = event.modifiers()
+            if mods == Qt.NoModifier and self.slider.isEnabled():
+                self._wl_dragging = True
+                self._zoom_dragging = False
+                self._last_pos = event.pos()
+                return True
+            if (mods & Qt.ControlModifier) and self.slider.isEnabled():
+                self._zoom_dragging = True
+                self._wl_dragging = False
+                self._last_pos = event.pos()
+                return True
+
+        if etype == QEvent.MouseMove and (self._wl_dragging or self._zoom_dragging) and (event.buttons() & Qt.RightButton):
+            if self._last_pos is not None:
+                dx = float(event.x() - self._last_pos.x())
+                dy = float(event.y() - self._last_pos.y())
+                self._last_pos = event.pos()
+                if self._wl_dragging:
+                    self.view_grid.window_level_dragged.emit(dx, dy)
+                elif self._zoom_dragging and abs(dy) > 0:
+                    factor = max(0.5, min(2.0, 1.012 ** (-dy)))
+                    self.view_grid.zoom_requested.emit(self.axis, factor)
+            return True
+
+        if etype == QEvent.MouseButtonRelease and event.button() == Qt.RightButton:
+            if self._wl_dragging or self._zoom_dragging:
+                self._wl_dragging = False
+                self._zoom_dragging = False
+                self._last_pos = None
+                return True
+
+        # Left-button drag/click: crosshair positioning (ITK-SNAP). Shift+LMB / MMB fall through to VTK Pan.
+        if self.slider.isEnabled():
             if (
                 etype == QEvent.MouseButtonPress
                 and event.button() == Qt.LeftButton
@@ -101,7 +162,7 @@ class _SliceInteractionFilter(QObject):
 
 
 class _View3DPickFilter(QObject):
-    """Intercept Ctrl+Left-click in the 3D view to jump all 2D slices to that point."""
+    """Track active 3D view, intercept Ctrl+LMB MPR pick, and block destructive VTK default keys."""
 
     def __init__(self, view_grid, widget, parent=None):
         super().__init__(parent)
@@ -109,9 +170,13 @@ class _View3DPickFilter(QObject):
         self.widget = widget
 
     def eventFilter(self, obj, event):
+        etype = event.type()
+        if etype in (QEvent.Enter, QEvent.MouseButtonPress, QEvent.Wheel):
+            self.view_grid.last_active_key = "3d"
+        if etype == QEvent.KeyPress and event.key() in _VTK_BLOCKED_KEYS:
+            return True
         if (
-            self.view_grid.crosshair_enabled
-            and event.type() == QEvent.MouseButtonPress
+            etype == QEvent.MouseButtonPress
             and event.button() == Qt.LeftButton
             and (event.modifiers() & Qt.ControlModifier)
         ):
@@ -125,6 +190,7 @@ class ViewGrid(QtWidgets.QWidget):
     slice_changed = pyqtSignal(str, int)
     slice_clicked = pyqtSignal(str, float, float)
     point3d_clicked = pyqtSignal(float, float)
+    window_level_dragged = pyqtSignal(float, float)
     zoom_requested = pyqtSignal(str, float)
     fit_requested = pyqtSignal(str)
     layout_changed = pyqtSignal(str)
@@ -133,6 +199,7 @@ class ViewGrid(QtWidgets.QWidget):
         super().__init__(parent)
         self.crosshair_enabled = True
         self.maximized_key = None
+        self.last_active_key = "z"
         layout = QtWidgets.QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(2)
@@ -154,7 +221,7 @@ class ViewGrid(QtWidgets.QWidget):
         self._wheel_filters = []
 
         for key, title, row, col in (
-            ("3d", "三维模型 / 软骨覆盖区域", 0, 0),
+            ("3d", "三维模型 / 20 亚区与软骨覆盖", 0, 0),
             ("z", "轴位切片 (Axial · Z)", 0, 1),
             ("x", "矢状位切片 (Sagittal · X)", 1, 0),
             ("y", "冠状位切片 (Coronal · Y)", 1, 1),
@@ -190,13 +257,13 @@ class ViewGrid(QtWidgets.QWidget):
                 btn.setStyleSheet(_HEADER_BTN_STYLE)
                 return btn
 
-            btn_in = _make_btn("＋", "放大视图 (Ctrl+滚轮向上)")
+            btn_in = _make_btn("＋", "放大视图 (Ctrl+滚轮 / Ctrl+右键上拖 / Ctrl++)")
             btn_in.clicked.connect(lambda checked=False, k=key: self.zoom_requested.emit(k, 1.25))
-            btn_out = _make_btn("－", "缩小视图 (Ctrl+滚轮向下)")
+            btn_out = _make_btn("－", "缩小视图 (Ctrl+滚轮 / Ctrl+右键下拖 / Ctrl+-)")
             btn_out.clicked.connect(lambda checked=False, k=key: self.zoom_requested.emit(k, 0.8))
-            btn_fit = _make_btn("适应", "重置缩放以充满视窗", width=34)
+            btn_fit = _make_btn("适应", "适应窗口 / 重置视角 (Ctrl+F / R)", width=34)
             btn_fit.clicked.connect(lambda checked=False, k=key: self.fit_requested.emit(k))
-            btn_max = _make_btn("⛶", "放大当前视图 / 恢复四视图 (Esc)", width=24, checkable=True)
+            btn_max = _make_btn("⛶", "最大化当前视图 / 恢复四视图 (Space / Esc)", width=24, checkable=True)
             btn_max.clicked.connect(lambda checked=False, k=key: self.toggle_maximize(k))
             hlay.addWidget(btn_in)
             hlay.addWidget(btn_out)
@@ -263,10 +330,23 @@ class ViewGrid(QtWidgets.QWidget):
         self.vtk_widget = self.widgets["3d"]
         self.ren_3d = self.renderers["3d"]
         self.cursor_label = QtWidgets.QLabel(
-            "提示：左键定位三视图 · C 切换十字线 · Ctrl+滚轮缩放 · 滚轮切层 · Shift+左键调窗 · ⛶ 单图最大化 (Esc还原)"
+            "左键定位 · 中键平移 · 右键调窗 · Ctrl+右键/滚轮缩放 · 滚轮切层 · Space 最大化 · S/W 显隐叠加 · A/D & Q/E 不透明度 · F1 快捷键"
         )
         self.cursor_label.setStyleSheet("color: #a6adb7; font-size: 8.5pt; padding: 1px 4px;")
         layout.addWidget(self.cursor_label)
+
+    def hovered_or_active_key(self):
+        global_pos = QCursor.pos()
+        for k, panel in self.panels.items():
+            if panel.isVisible():
+                local_pos = panel.mapFromGlobal(global_pos)
+                if panel.rect().contains(local_pos):
+                    return k
+        if self.maximized_key in self.panels:
+            return self.maximized_key
+        if self.last_active_key in self.panels:
+            return self.last_active_key
+        return "z"
 
     def toggle_maximize(self, key):
         if self.maximized_key == key:

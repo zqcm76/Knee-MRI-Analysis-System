@@ -435,7 +435,7 @@ def result_file(case_id, name) -> Path:
         if state["active"] or (stage is not None and stage not in state["done"]):
             raise HTTPException(409, "结果尚未就绪")
     file = path / relative
-    if name in ("report_pdf", "report_png") and (not file.is_file() or file.stat().st_size == 0):
+    if name in ("report_pdf", "report_png"):
         try:
             analysis_service.ensure_clinical_report(path)
         except Exception as exc:

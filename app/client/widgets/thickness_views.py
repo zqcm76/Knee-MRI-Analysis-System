@@ -3,15 +3,68 @@ import json
 from pathlib import Path
 import numpy as np
 from PyQt5 import QtWidgets
-from PyQt5.QtCore import Qt, QTimer
+from PyQt5.QtCore import QEvent, QObject, Qt, QTimer
+from PyQt5.QtGui import QKeySequence
 import vtkmodules.all as vtk
 from vtkmodules.qt.QVTKRenderWindowInteractor import QVTKRenderWindowInteractor
 from vtkmodules.util.numpy_support import vtk_to_numpy, numpy_to_vtk
 
 if __package__:
-    from ..case_loader import format_pick_readout
+    from ..case_loader import (
+        ROIS,
+        fcl_severity_rgb,
+        format_pick_readout,
+        roi20_palette,
+        roi_zh,
+        thickness_palette_rgb,
+    )
+    from ..vtk_loader import nudge_3d_camera
 else:
-    from case_loader import format_pick_readout
+    from case_loader import (
+        ROIS,
+        fcl_severity_rgb,
+        format_pick_readout,
+        roi20_palette,
+        roi_zh,
+        thickness_palette_rgb,
+    )
+    from vtk_loader import nudge_3d_camera
+
+
+_BLOCKED_VTK_KEYS = {
+    Qt.Key_Q, Qt.Key_E, Qt.Key_W, Qt.Key_S, Qt.Key_P,
+    Qt.Key_R, Qt.Key_1, Qt.Key_2, Qt.Key_3,
+    Qt.Key_Left, Qt.Key_Right, Qt.Key_Up, Qt.Key_Down,
+}
+
+
+class _BlockVtkKeysFilter(QObject):
+    def eventFilter(self, obj, event):
+        if event.type() == QEvent.KeyPress and event.key() in _BLOCKED_VTK_KEYS:
+            return True
+        return super().eventFilter(obj, event)
+
+_MODE_BTN_STYLE = """
+QPushButton {
+    background: #34383e;
+    color: #e8eaed;
+    border: 1px solid #41464e;
+    border-radius: 4px;
+    padding: 4px 10px;
+}
+QPushButton:hover { border-color: #f59e42; }
+QPushButton:checked {
+    background: #4a4034;
+    border: 1px solid #f59e42;
+    color: #f59e42;
+    font-weight: bold;
+}
+QPushButton:disabled {
+    background: #292c31;
+    color: #858b94;
+    border-color: #363a40;
+}
+"""
 
 def read_mesh(path, bone_label):
     reader = vtk.vtkXMLPolyDataReader()
@@ -50,14 +103,9 @@ def read_mesh(path, bone_label):
     return poly,arrays
 
 def thickness_rgb(fraction):
-    """Thin blue -> cyan -> yellow -> orange -> thick red; shared with legend."""
-    x = np.clip(np.asarray(fraction, dtype=float), 0, 1)
-    stops = np.array([[30, 65, 210], [35, 205, 220], [250, 225, 60],
-                      [250, 140, 30], [230, 45, 40]], dtype=float)
-    anchors = np.linspace(0, 1, len(stops))
-    rgb = np.stack([np.interp(x, anchors, stops[:, channel])
-                    for channel in range(3)], axis=-1)
-    return np.rint(rgb).astype(np.uint8)
+    """Non-red sequential colormap for thickness: deep blue -> blue -> teal -> green -> yellow."""
+    return thickness_palette_rgb(fraction)
+
 
 def colors_for(arrays, maximum):
     c,t,valid = arrays["coverage_class"],arrays["thickness_mm"],arrays["thickness_valid"]
@@ -68,48 +116,100 @@ def colors_for(arrays, maximum):
     colors[ok] = thickness_rgb(t[ok]/maximum)
     return colors
 
+
+def colors_for_roi20(arrays):
+    """Categorical 20-subregion coloring (non-red; gray for unassessed bone)."""
+    roi_id = np.asarray(arrays["roi_id"], dtype=np.int32)
+    palette = roi20_palette()
+    return palette[np.clip(roi_id, 0, 20)]
+
+
+def colors_for_fcl(arrays):
+    """Severity ramp for regional FCL (0-100%): green -> yellow -> orange -> crimson."""
+    c = arrays["coverage_class"]
+    valid = arrays["fcl_valid"]
+    colors = np.tile(np.array([180, 180, 180], np.uint8), (len(c), 1))
+    colors[(c != 0) & (valid == 0)] = [170, 70, 210]
+    ok = (c != 0) & (valid == 1)
+    colors[ok] = fcl_severity_rgb(arrays["fcl_percent"][ok] / 100.0)
+    return colors
+
 class ThicknessWindow(QtWidgets.QDialog):
     def __init__(self, name, poly, arrays, manager, parent):
         super().__init__(parent, Qt.Window)
         self.setAttribute(Qt.WA_DeleteOnClose, False)
         self._disposed = False
         self.name,self.poly,self.arrays,self.manager = name,poly,arrays,manager
-        self.setWindowTitle(("股骨" if name=="femur" else "胫骨")+"软骨厚度")
-        self.resize(650,650)
+        self.setWindowTitle(("股骨" if name=="femur" else "胫骨")+"软骨分析")
+        self.resize(700, 700)
         layout=QtWidgets.QVBoxLayout(self)
         row=QtWidgets.QHBoxLayout()
-        self.mode=QtWidgets.QComboBox()
-        self.mode.addItem("软骨厚度","thickness")
-        self.mode.addItem("分区 FCL","fcl")
-        self.mode.model().item(1).setEnabled(manager.fcl_available)
-        self.mode.setToolTip("旧结果需重新计算，才有分区 FCL 数据")
-        self.mode.currentIndexChanged.connect(lambda _: manager.set_mode(self.mode.currentData()))
-        row.addWidget(self.mode)
+        self.mode_group = QtWidgets.QButtonGroup(self)
+        self.mode_group.setExclusive(True)
+        self.mode_buttons = {}
+        for mode_key, title, enabled in (
+            ("thickness", "软骨厚度", True),
+            ("roi20", "20 亚区划分", manager.fcl_available),
+            ("fcl", "分区 FCL", manager.fcl_available),
+        ):
+            btn = QtWidgets.QPushButton(title, self)
+            btn.setCheckable(True)
+            btn.setEnabled(enabled)
+            btn.setStyleSheet(_MODE_BTN_STYLE)
+            if not enabled:
+                btn.setToolTip("旧结果需重新计算，才有 20 亚区与 FCL 数据")
+            btn.clicked.connect(lambda checked=False, mk=mode_key: manager.set_mode(mk))
+            self.mode_group.addButton(btn)
+            row.addWidget(btn)
+            self.mode_buttons[mode_key] = btn
+        row.addSpacing(8)
         self.scale_label=QtWidgets.QLabel("统一色标上限 (mm)")
         row.addWidget(self.scale_label)
         self.maximum=QtWidgets.QDoubleSpinBox();self.maximum.setRange(.1,1000);self.maximum.setDecimals(2)
         self.maximum.setValue(manager.maximum);row.addWidget(self.maximum)
-        reset = QtWidgets.QPushButton("恢复关节面视角")
+        row.addStretch()
+        reset = QtWidgets.QPushButton("恢复视角")
         row.addWidget(reset)
         screenshot_btn = QtWidgets.QPushButton("保存截图")
         screenshot_btn.clicked.connect(self.save_screenshot)
         row.addWidget(screenshot_btn)
         layout.addLayout(row)
-        note=QtWidgets.QLabel("薄：蓝 → 青 → 黄 → 橙 → 红：厚　黑：估计全层缺损　灰：未评估　紫：厚度无效")
+        self.thickness_note = "薄：深蓝 → 蓝 → 青绿 → 绿 → 黄：厚　黑：估计全层缺损　灰：未评估　紫：厚度无效"
+        note=QtWidgets.QLabel(self.thickness_note)
         note.setWordWrap(True);layout.addWidget(note)
         self.note=note
-        self.thickness_note=note.text()
-        self.roi_values=QtWidgets.QComboBox()
-        self.roi_values.setToolTip("报告中的分区 FCL 数值；不改变原始指标")
-        for key, entry in manager.regional_fcl.items():
-            rid=int(key)
-            if (name=="femur" and rid<=10) or (name=="tibia" and rid>10):
-                value=entry.get("fcl_percent")
-                self.roi_values.addItem(entry["name"]+"："+("不可计算" if value is None else f"{value:.2f}%"))
-        self.roi_values.hide()
-        layout.addWidget(self.roi_values)
-        layout.addWidget(QtWidgets.QLabel("可拖动旋转；默认视角按两骨相对位置估计，可手动调整"))
+
+        # Directly visible 2x5 Chinese subregion legend/FCL panel (no dropdown)
+        self.roi_panel = QtWidgets.QFrame(self)
+        self.roi_panel.setStyleSheet(
+            "QFrame { background: #292c31; border: 1px solid #41464e; border-radius: 4px; }"
+        )
+        roi_grid = QtWidgets.QGridLayout(self.roi_panel)
+        roi_grid.setContentsMargins(8, 6, 8, 6)
+        roi_grid.setHorizontalSpacing(10)
+        roi_grid.setVerticalSpacing(4)
+        palette = roi20_palette()
+        rids = list(range(1, 11)) if name == "femur" else list(range(11, 21))
+        for idx, rid in enumerate(rids):
+            entry = manager.regional_fcl.get(str(rid)) or {}
+            raw_name = entry.get("name") or (ROIS[rid - 1] if 1 <= rid <= len(ROIS) else f"分区 {rid}")
+            zh_name = roi_zh(raw_name)
+            fcl_val = entry.get("fcl_percent")
+            fcl_txt = "" if fcl_val is None else f" {fcl_val:.1f}%"
+            r, g, b = (int(palette[rid][0]), int(palette[rid][1]), int(palette[rid][2]))
+            cell = QtWidgets.QLabel(
+                f'<span style="color:rgb({r},{g},{b})">■</span> {zh_name}'
+                f'<span style="color:#a6adb7">{fcl_txt}</span>'
+            )
+            cell.setTextFormat(Qt.RichText)
+            cell.setStyleSheet("border: none; font-size: 8.5pt; color: #e8eaed;")
+            roi_grid.addWidget(cell, idx // 5, idx % 5)
+        self.roi_panel.hide()
+        layout.addWidget(self.roi_panel)
+        layout.addWidget(QtWidgets.QLabel("快捷键：1/2/3 切换模式 · 方向键旋转 · R / Ctrl+F 恢复视角 · Ctrl+S 截图"))
         self.widget=QVTKRenderWindowInteractor(self);layout.addWidget(self.widget,1)
+        self._key_filter = _BlockVtkKeysFilter(self.widget)
+        self.widget.installEventFilter(self._key_filter)
         self.pick_label = QtWidgets.QLabel("提示：悬停或点击 3D 表面查看 ROI、局部厚度与亚区 FCL")
         self.pick_label.setStyleSheet(
             "background: #292c31; color: #e8eaed; border: 1px solid #41464e; "
@@ -146,32 +246,79 @@ class ThicknessWindow(QtWidgets.QDialog):
         reset.clicked.connect(self.reset_view)
         self.update_colors(manager.maximum, render=False)
         self.reset_view(render=False)
+        self._shortcuts = []
+        for seq, fn in (
+            ("1", lambda: manager.set_mode("thickness")),
+            ("2", lambda: manager.set_mode("roi20")),
+            ("3", lambda: manager.set_mode("fcl")),
+            ("R", self.reset_view),
+            ("Ctrl+F", self.reset_view),
+            ("Ctrl+S", self.save_screenshot),
+            (Qt.Key_Left, lambda: self._nudge_camera("left")),
+            (Qt.Key_Right, lambda: self._nudge_camera("right")),
+            (Qt.Key_Up, lambda: self._nudge_camera("up")),
+            (Qt.Key_Down, lambda: self._nudge_camera("down")),
+        ):
+            sc = QtWidgets.QShortcut(QKeySequence(seq), self)
+            sc.setContext(Qt.WindowShortcut)
+            sc.activated.connect(fn)
+            self._shortcuts.append(sc)
+
+    def _nudge_camera(self, direction):
+        nudge_3d_camera(self.renderer, direction, step_deg=10.0)
+        if self.initialized and self.isVisible() and not self._disposed:
+            self.widget.GetRenderWindow().Render()
 
     def update_colors(self, maximum, render=True):
-        self.maximum.blockSignals(True);self.maximum.setValue(maximum);self.maximum.blockSignals(False)
-        is_fcl=self.manager.mode=="fcl"
-        self.mode.blockSignals(True);self.mode.setCurrentIndex(1 if is_fcl else 0);self.mode.blockSignals(False)
-        self.maximum.setEnabled(not is_fcl)
-        self.scale_label.setText("固定色标上限 (%)" if is_fcl else "统一色标上限 (mm)")
-        self.bar.SetTitle("Regional FCL (%)" if is_fcl else "Thickness (mm)")
-        self.setWindowTitle(("股骨" if self.name=="femur" else "胫骨")+("分区 FCL" if is_fcl else "软骨厚度"))
-        self.note.setText("蓝 → 红：分区 FCL 低 → 高（0–100%）；灰：未评估；紫：无效。每区同色，不是局部厚度。" if is_fcl else self.thickness_note)
-        self.roi_values.setVisible(is_fcl)
-        if is_fcl:
-            c=self.arrays["coverage_class"];valid=self.arrays["fcl_valid"]
-            colors=np.tile(np.array([180,180,180],np.uint8),(len(c),1))
-            colors[(c!=0)&(valid==0)]=[170,70,210]
-            ok=(c!=0)&(valid==1)
-            colors[ok]=thickness_rgb(self.arrays["fcl_percent"][ok]/100.)
+        mode = self.manager.mode
+        bone_cn = "股骨" if self.name == "femur" else "胫骨"
+        self.maximum.blockSignals(True)
+        self.maximum.setValue(maximum)
+        self.maximum.blockSignals(False)
+        for mk, btn in self.mode_buttons.items():
+            btn.blockSignals(True)
+            btn.setChecked(mk == mode)
+            btn.blockSignals(False)
+
+        if mode == "roi20":
+            self.maximum.setEnabled(False)
+            self.scale_label.setText("20 亚区分类色")
+            self.bar.SetVisibility(False)
+            self.setWindowTitle(f"{bone_cn} 20 亚区划分")
+            self.note.setText("20 亚区解剖分区图（颜色仅用于区分软骨亚区，不代表病变严重程度）　灰：非评估骨面")
+            self.roi_panel.setVisible(True)
+            colors = colors_for_roi20(self.arrays)
+        elif mode == "fcl":
+            self.maximum.setEnabled(False)
+            self.scale_label.setText("固定色标上限 (%)")
+            self.bar.SetVisibility(True)
+            self.bar.SetTitle("FCL (%)")
+            self.setWindowTitle(f"{bone_cn} 分区 FCL")
+            self.note.setText("分区全层缺损严重度：绿 (0%) → 黄 (20%) → 橙 (50%) → 红 (100%)　灰：未评估　紫：无效")
+            self.roi_panel.setVisible(True)
+            colors = colors_for_fcl(self.arrays)
+            self.lut.SetTableRange(0, 100)
+            self.lut.Build()
+            for i in range(256):
+                color = fcl_severity_rgb(i / 255.0) / 255.0
+                self.lut.SetTableValue(i, *color, 1)
         else:
-            colors=colors_for(self.arrays,maximum)
+            self.maximum.setEnabled(True)
+            self.scale_label.setText("统一色标上限 (mm)")
+            self.bar.SetVisibility(True)
+            self.bar.SetTitle("Thickness (mm)")
+            self.setWindowTitle(f"{bone_cn} 软骨厚度")
+            self.note.setText(self.thickness_note)
+            self.roi_panel.setVisible(False)
+            colors = colors_for(self.arrays, maximum)
+            self.lut.SetTableRange(0, maximum)
+            self.lut.Build()
+            for i in range(256):
+                color = thickness_palette_rgb(i / 255.0) / 255.0
+                self.lut.SetTableValue(i, *color, 1)
+
         rgb=numpy_to_vtk(colors,deep=True);rgb.SetName("heat_rgb")
         self.poly.GetCellData().RemoveArray("heat_rgb");self.poly.GetCellData().AddArray(rgb);self.poly.Modified()
-        self.lut.SetTableRange(0,maximum);self.lut.Build()
-        for i in range(256):
-            x=i/255
-            color=thickness_rgb(x)/255
-            self.lut.SetTableValue(i,*color,1)
         if render and self.initialized and self.isVisible() and not self._disposed:self.widget.GetRenderWindow().Render()
 
     def reset_view(self, checked=False, render=True):
@@ -222,7 +369,7 @@ class ThicknessWindow(QtWidgets.QDialog):
     def save_screenshot(self):
         if self._disposed or not self.initialized:
             return
-        mode_tag = "fcl" if self.manager.mode == "fcl" else "thickness"
+        mode_tag = self.manager.mode if self.manager.mode in ("thickness", "roi20", "fcl") else "thickness"
         default_name = f"{self.name}_{mode_tag}.png"
         save_path, _ = QtWidgets.QFileDialog.getSaveFileName(self, "保存 3D 视图截图", default_name, "PNG (*.png)")
         if not save_path:
@@ -282,8 +429,8 @@ class ThicknessViews:
             raise ValueError("厚度模型坐标或属性约定不兼容")
         meshes={name:read_mesh(files[name+"_thickness"],label) for name,label in (("femur",1),("tibia",3))}
         self.clear()
-        self.mode="thickness"
-        self.fcl_available=all("fcl_percent" in arrays for _,arrays in meshes.values())
+        self.fcl_available=all("roi_id" in arrays and "fcl_percent" in arrays for _,arrays in meshes.values())
+        self.mode="roi20" if self.fcl_available else "thickness"
         self.regional_fcl=meta.get("regional_fcl",{})
         for name,(poly,arrays) in meshes.items():
             value=meta.get("bones",{}).get(name,{}).get("assessed_center_ras_mm")
@@ -297,13 +444,15 @@ class ThicknessViews:
         except Exception:
             self.clear();raise
     def set_mode(self,mode):
-        if mode=="fcl" and not self.fcl_available: return
+        if mode in ("roi20", "fcl") and not self.fcl_available: return
+        if mode not in ("thickness", "roi20", "fcl"): return
         self.mode=mode
+        val = 100. if mode == "fcl" else self.maximum
         for window in self.windows.values():
-            window.update_colors(100. if mode=="fcl" else self.maximum)
+            window.update_colors(val)
 
     def set_maximum(self,value):
-        if self.mode=="fcl": return
+        if self.mode != "thickness": return
         self.maximum=max(.1,float(value))
         for window in self.windows.values():window.update_colors(self.maximum)
     def show(self):

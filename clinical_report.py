@@ -34,6 +34,50 @@ WB_MEDIAL = ["ecMFC", "ccMFC", "icMFC", "cMTC", "eMTC"]
 WB_LATERAL = ["ecLFC", "ccLFC", "icLFC", "cLTC", "eLTC"]
 COMPARTMENTS = ["MTC", "cMFC", "LTC", "cLFC"]
 
+ROI_ZH_NAMES: Dict[str, str] = {
+    "aMFC": "内侧股骨前区",
+    "ecMFC": "内侧股骨中央外缘区",
+    "ccMFC": "内侧股骨中央核心区",
+    "icMFC": "内侧股骨中央内缘区",
+    "pMFC": "内侧股骨后区",
+    "aLFC": "外侧股骨前区",
+    "ecLFC": "外侧股骨中央外缘区",
+    "ccLFC": "外侧股骨中央核心区",
+    "icLFC": "外侧股骨中央内缘区",
+    "pLFC": "外侧股骨后区",
+    "aMTC": "内侧胫骨前区",
+    "eMTC": "内侧胫骨外缘区",
+    "pMTC": "内侧胫骨后区",
+    "iMTC": "内侧胫骨内缘区",
+    "cMTC": "内侧胫骨中央区",
+    "aLTC": "外侧胫骨前区",
+    "eLTC": "外侧胫骨外缘区",
+    "pLTC": "外侧胫骨后区",
+    "iLTC": "外侧胫骨内缘区",
+    "cLTC": "外侧胫骨中央区",
+}
+COMPARTMENT_ZH_NAMES: Dict[str, str] = {
+    "MFC": "内侧股骨",
+    "LFC": "外侧股骨",
+    "MTC": "内侧胫骨",
+    "LTC": "外侧胫骨",
+    "cMFC": "内侧股骨承重区",
+    "cLFC": "外侧股骨承重区",
+}
+REPORT_TEMPLATE_VERSION = "zh_v2"
+
+
+def roi_zh(code: Optional[str]) -> str:
+    if not code:
+        return "—"
+    return ROI_ZH_NAMES.get(str(code), str(code))
+
+
+def compartment_zh(code: Optional[str]) -> str:
+    if not code:
+        return "—"
+    return COMPARTMENT_ZH_NAMES.get(str(code), str(code))
+
 HEALTHY_REFERENCE: Dict[str, Any] = {
     "source": "OAIZIB-CM unseen KL=0 reference cohort (n=21)",
     "compartment_mean_th_mm": {"MFC": 2.92, "LFC": 3.07, "MTC": 2.41, "LTC": 2.51},
@@ -53,24 +97,24 @@ HEALTHY_REFERENCE: Dict[str, Any] = {
             "direction": "lower_worse",
         },
         "rel_aLFC_Th": {
-            "label": "前外侧股骨相对厚度",
+            "label": "外侧股骨前区相对厚度",
             "median": 1.01,
             "iqr": [0.98, 1.09],
-            "unit": "ratio",
+            "unit": "比值",
             "direction": "higher_worse",
         },
         "rel_ccMFC_Th": {
-            "label": "中央内侧股骨相对厚度",
+            "label": "内侧股骨中央核心区相对厚度",
             "median": 1.08,
             "iqr": [1.02, 1.13],
-            "unit": "ratio",
+            "unit": "比值",
             "direction": "lower_worse",
         },
         "thick_cv_FC": {
             "label": "股骨厚度空间变异系数 (CV)",
             "median": 0.15,
             "iqr": [0.13, 0.16],
-            "unit": "ratio",
+            "unit": "比值",
             "direction": "higher_worse",
         },
     },
@@ -527,9 +571,9 @@ def generate_clinical_report(
 
     tissue_rgb = {
         1: (0.94, 0.65, 0.14),
-        2: (0.90, 0.22, 0.27),
+        2: (0.16, 0.78, 0.46),
         3: (0.24, 0.68, 0.91),
-        4: (0.06, 0.72, 0.51),
+        4: (0.95, 0.78, 0.18),
     }
 
     risk_styles = {
@@ -661,11 +705,11 @@ def generate_clinical_report(
             f"{g_cmtc:+.2f} / {g_ccmfc:+.2f}" if g_cmtc is not None and g_ccmfc is not None else "—",
             c_red if (g_ccmfc is not None and g_ccmfc <= -0.35) else c_teal,
             "#FFFFFF",
-            "cMTC / ccMFC（健康参考 +0.85 / +0.19）",
+            "内侧胫骨中央 / 内侧股骨核心（参考 +0.85 / +0.19）",
         ),
         (
             "最重全层软骨缺损区",
-            f"{max_fcl_roi} · {max_fcl_val:.1f}%" if max_fcl_val is not None else "—",
+            f"{roi_zh(max_fcl_roi)} · {max_fcl_val:.1f}%" if max_fcl_val is not None else "—",
             c_red if (max_fcl_val is not None and max_fcl_val >= 15.0) else c_text,
             "#FFFFFF",
             f"软骨总体积：{tot_vol:.2f} cm³" if tot_vol is not None else "软骨总体积：—",
@@ -692,8 +736,8 @@ def generate_clinical_report(
                            lw=1.1 if i == 0 else 0.8, zorder=2)
         )
         ax.text(kx + 0.010, 0.832, ktitle, color=c_muted, fontsize=6.7, fontweight="bold", ha="left", va="center", zorder=3)
-        ax.text(kx + 0.010, 0.808, kval, color=kcol, fontsize=9.1 if i > 0 else 7.9, fontweight="bold", ha="left", va="center", zorder=3)
-        ax.text(kx + 0.010, 0.788, ksub, color=c_muted, fontsize=5.8, ha="left", va="center", zorder=3)
+        ax.text(kx + 0.010, 0.808, kval, color=kcol, fontsize=7.6 if i in (0, 2) else 9.1, fontweight="bold", ha="left", va="center", zorder=3)
+        ax.text(kx + 0.010, 0.788, ksub, color=c_muted, fontsize=5.2 if i == 1 else 5.8, ha="left", va="center", zorder=3)
 
     # 4. Visual Panels Section
     ax.text(0.032, 0.758, "一、多维影像与三维软骨表面定量可视化",
@@ -778,14 +822,14 @@ def generate_clinical_report(
     ax.text(0.822, 0.728, "四间室软骨厚度雷达图（对比 KL-0 参考）",
             color=c_text, fontsize=7.5, fontweight="bold", ha="center", va="center", zorder=3)
     ref_comp = HEALTHY_REFERENCE["compartment_mean_th_mm"]
-    comp_labels = ["内侧股骨\nMFC", "外侧股骨\nLFC", "内侧胫骨\nMTC", "外侧胫骨\nLTC"]
+    comp_labels = ["内侧股骨", "外侧股骨", "内侧胫骨", "外侧胫骨"]
     comp_keys = ["MFC", "LFC", "MTC", "LTC"]
     cur_vals = [float(summary["compartment_mean_th"].get(k) or 0.0) for k in comp_keys]
     ref_vals = [float(ref_comp[k]) for k in comp_keys]
 
     angles = np.linspace(0, 2 * np.pi, 4, endpoint=False).tolist()
     angles += angles[:1]
-    ax_rad = fig.add_axes([0.722, 0.548, 0.200, 0.136], polar=True, zorder=5)
+    ax_rad = fig.add_axes([0.722, 0.558, 0.200, 0.132], polar=True, zorder=5)
     ax_rad.set_facecolor("#FFFFFF")
     ax_rad.plot(angles, ref_vals + ref_vals[:1], color=c_teal, lw=1.5, ls="--", label="健康参考 (KL-0)")
     ax_rad.fill(angles, ref_vals + ref_vals[:1], color=c_teal, alpha=0.10)
@@ -800,7 +844,7 @@ def generate_clinical_report(
     ax_rad.tick_params(axis="y", labelsize=5.4, colors=c_muted)
     ax_rad.grid(color="#CBD5E1", lw=0.6)
     ax_rad.spines["polar"].set_color(c_border)
-    ax_rad.legend(loc="lower center", bbox_to_anchor=(0.5, -0.32), ncol=2, frameon=False, fontsize=5.8)
+    ax_rad.legend(loc="lower center", bbox_to_anchor=(0.5, -0.28), ncol=2, frameon=False, fontsize=5.8)
 
     # 5. Side-by-side 20-ROI Quantitative Table
     ax.text(0.032, 0.494,
@@ -814,10 +858,10 @@ def generate_clinical_report(
             FancyBboxPatch((x0, y_top - rh), width, rh, boxstyle="square,pad=0.0",
                            facecolor=c_navy, edgecolor="none", zorder=3)
         )
-        cols_x = [x0 + 0.010, x0 + 0.102, x0 + 0.188, x0 + 0.280, x0 + 0.372]
-        headers = [title_sub, "FCL (%)", "厚度 (mm)", "面积 (mm²)", "体积 (mm³)"]
+        cols_x = [x0 + 0.008, x0 + 0.175, x0 + 0.244, x0 + 0.313, x0 + 0.386]
+        headers = [title_sub, "FCL (%)", "厚度(mm)", "面积(mm²)", "体积(mm³)"]
         for cx_t, htxt in zip(cols_x, headers):
-            ax.text(cx_t, y_top - rh / 2, htxt, color="#FFFFFF", fontsize=6.7, fontweight="bold", ha="left", va="center", zorder=4)
+            ax.text(cx_t, y_top - rh / 2, htxt, color="#FFFFFF", fontsize=6.2, fontweight="bold", ha="left", va="center", zorder=4)
         for idx_r, rname in enumerate(rois_list):
             ry = y_top - (idx_r + 2) * rh
             rv = regions.get(rname) or {}
@@ -836,14 +880,14 @@ def generate_clinical_report(
                 FancyBboxPatch((x0, ry), width, rh, boxstyle="square,pad=0.0",
                                facecolor=bg, edgecolor="#E2E8F0", lw=0.45, zorder=2)
             )
-            ax.text(cols_x[0], ry + rh / 2, rname, color=c_text, fontsize=6.6, fontweight="bold", ha="left", va="center", zorder=3)
-            ax.text(cols_x[1], ry + rh / 2, f"{fv:.1f}%" if fv is not None else "—", color=fcol, fontsize=6.6, fontweight="bold", ha="left", va="center", zorder=3)
-            ax.text(cols_x[2], ry + rh / 2, f"{tv:.2f}" if tv is not None else "—", color=c_text, fontsize=6.6, ha="left", va="center", zorder=3)
-            ax.text(cols_x[3], ry + rh / 2, f"{av:.1f}" if av is not None else "—", color=c_text, fontsize=6.6, ha="left", va="center", zorder=3)
-            ax.text(cols_x[4], ry + rh / 2, f"{vv:.1f}" if vv is not None else "—", color=c_text, fontsize=6.6, ha="left", va="center", zorder=3)
+            ax.text(cols_x[0], ry + rh / 2, roi_zh(rname), color=c_text, fontsize=6.2, fontweight="bold", ha="left", va="center", zorder=3)
+            ax.text(cols_x[1], ry + rh / 2, f"{fv:.1f}%" if fv is not None else "—", color=fcol, fontsize=6.2, fontweight="bold", ha="left", va="center", zorder=3)
+            ax.text(cols_x[2], ry + rh / 2, f"{tv:.2f}" if tv is not None else "—", color=c_text, fontsize=6.2, ha="left", va="center", zorder=3)
+            ax.text(cols_x[3], ry + rh / 2, f"{av:.1f}" if av is not None else "—", color=c_text, fontsize=6.2, ha="left", va="center", zorder=3)
+            ax.text(cols_x[4], ry + rh / 2, f"{vv:.1f}" if vv is not None else "—", color=c_text, fontsize=6.2, ha="left", va="center", zorder=3)
 
-    draw_subtable(0.032, 0.476, 0.460, MFC + LFC, "股骨亚区 (FC)")
-    draw_subtable(0.508, 0.476, 0.460, MTC + LTC, "胫骨亚区 (TC)")
+    draw_subtable(0.032, 0.476, 0.460, MFC + LFC, "股骨软骨亚区")
+    draw_subtable(0.508, 0.476, 0.460, MTC + LTC, "胫骨软骨亚区")
 
     # 6. Structured Quantitative Summary
     ax.text(0.032, 0.175, "三、自动化结构定量摘要与科研参考提示",
@@ -860,7 +904,7 @@ def generate_clinical_report(
         key=lambda kv: kv[1],
         reverse=True,
     )
-    top3 = [f"{k} ({v:.1f}%)" for k, v in fcl_sorted[:3] if v > 0.5]
+    top3 = [f"{roi_zh(k)} ({v:.1f}%)" for k, v in fcl_sorted[:3] if v > 0.5]
     top3_str = "、".join(top3) if top3 else "各亚区均未见明显全层软骨缺损（FCL < 0.5%）"
 
     if femur_dice is not None and _clean_float(qc.get("tibia_dice")) is not None and union_assd is not None:

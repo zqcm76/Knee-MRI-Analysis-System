@@ -10,16 +10,33 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from unittest.mock import patch
+
 from clinical_report import (
     COMPARTMENTS,
+    COMPARTMENT_ZH_NAMES,
+    REPORT_TEMPLATE_VERSION,
     ROIS,
+    ROI_ZH_NAMES,
     _load_vtp_assessed_surface,
+    compartment_zh,
     compute_morphometry_summary,
     generate_clinical_report,
+    roi_zh,
 )
 
 
 class ClinicalReportTests(unittest.TestCase):
+    def test_chinese_roi_and_compartment_mappings(self):
+        self.assertEqual(set(ROI_ZH_NAMES.keys()), set(ROIS))
+        for code in ROIS:
+            zh = roi_zh(code)
+            self.assertTrue(any("\u4e00" <= ch <= "\u9fff" for ch in zh))
+            self.assertFalse(any(ch.isascii() and ch.isalpha() for ch in zh), f"English leaked in {code}: {zh}")
+        for code in ("MFC", "LFC", "MTC", "LTC") + tuple(COMPARTMENTS):
+            self.assertIn(code, COMPARTMENT_ZH_NAMES)
+            self.assertTrue(any("\u4e00" <= ch <= "\u9fff" for ch in compartment_zh(code)))
+
     def test_vtp_parser_synthetic(self):
         vtp = (
             '<?xml version="1.0"?>'
@@ -110,6 +127,42 @@ class ClinicalReportTests(unittest.TestCase):
             )
             self.assertTrue(out_pdf.read_bytes().startswith(b"%PDF-"))
             self.assertTrue(out_png.read_bytes().startswith(b"\x89PNG"))
+
+    def test_ensure_clinical_report_invalidates_stale_cache(self):
+        from app.server import analysis_service
+
+        with tempfile.TemporaryDirectory() as d:
+            case_dir = Path(d)
+            out = case_dir / "morphometry"
+            out.mkdir(parents=True)
+            (case_dir / "case.json").write_text(
+                json.dumps({"filename": "demo.nii.gz", "knee_side": "right", "seg_mode": "ensemble"}),
+                encoding="utf-8",
+            )
+            pdf_path = out / "clinical_report.pdf"
+            png_path = out / "clinical_report.png"
+            # Seed stale pre-version cache files
+            pdf_path.write_bytes(b"%PDF-stale")
+            png_path.write_bytes(b"\x89PNGstale")
+
+            calls = []
+
+            def fake_generate(**kwargs):
+                calls.append(kwargs)
+                Path(kwargs["out_pdf"]).write_bytes(b"%PDF-new")
+                Path(kwargs["out_png"]).write_bytes(b"\x89PNGnew")
+
+            with patch("clinical_report.generate_clinical_report", side_effect=fake_generate):
+                analysis_service.ensure_clinical_report(case_dir)
+                self.assertEqual(len(calls), 1)
+                self.assertEqual(pdf_path.read_bytes(), b"%PDF-new")
+                self.assertEqual(
+                    (out / "clinical_report.version").read_text(encoding="utf-8").strip(),
+                    REPORT_TEMPLATE_VERSION,
+                )
+                # Second call with fresh matching version uses cache
+                analysis_service.ensure_clinical_report(case_dir)
+                self.assertEqual(len(calls), 1)
 
 
 if __name__ == "__main__":

@@ -11,11 +11,17 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from app.client.case_loader import (
+    CLINICAL_SHORTCUTS,
+    compute_window_level,
     coverage_palette,
     discover_local_case_bundle,
+    fcl_severity_rgb,
     format_cursor_readout,
     format_pick_readout,
     reslice_plane_to_voxel,
+    roi20_palette,
+    step_voxel_in_view,
+    thickness_palette_rgb,
     voxel_to_reslice_plane,
     voxel_to_world_ras,
     world_ras_to_voxel,
@@ -57,15 +63,71 @@ class ClientHelperTests(unittest.TestCase):
         self.assertIn("悬停或点击", format_pick_readout(-1, arrays, rfcl))
         self.assertIn("未评估骨面", format_pick_readout(0, arrays, rfcl))
         r_cov = format_pick_readout(1, arrays, rfcl)
-        self.assertIn("ccMFC", r_cov)
+        self.assertIn("内侧股骨中央核心区", r_cov)
         self.assertIn("2.84 mm", r_cov)
         self.assertIn("3.2%", r_cov)
         r_def = format_pick_readout(2, arrays, rfcl)
-        self.assertIn("cMTC", r_def)
+        self.assertIn("内侧胫骨中央区", r_def)
         self.assertIn("dAB", r_def)
         self.assertIn("0.00 mm", r_def)
         self.assertIn("24.5%", r_def)
         self.assertIn("无效", format_pick_readout(3, arrays, rfcl))
+
+    def test_non_red_palettes_and_fcl_severity(self):
+        roi_pal = roi20_palette()
+        self.assertEqual(roi_pal.shape, (21, 3))
+        unique_rois = {tuple(row) for row in roi_pal[1:].tolist()}
+        self.assertEqual(len(unique_rois), 20)
+        for r, g, b in roi_pal[1:].tolist():
+            self.assertFalse(r > 210 and g < 100, f"Unexpected red ROI color: {(r, g, b)}")
+
+        xs = np.linspace(0.0, 1.0, 50)
+        th_cols = thickness_palette_rgb(xs)
+        self.assertEqual(th_cols.shape, (50, 3))
+        for r, g, b in th_cols.tolist():
+            self.assertFalse(r > 210 and g < 100, f"Unexpected red thickness color: {(r, g, b)}")
+
+        fcl0 = fcl_severity_rgb(0.0)
+        fcl1 = fcl_severity_rgb(1.0)
+        self.assertGreater(int(fcl0[1]), int(fcl0[0]))  # green at 0%
+        self.assertGreater(int(fcl1[0]), int(fcl1[1]))  # red at 100%
+
+    def test_step_voxel_in_view(self):
+        shape = (10, 20, 30)
+        cur = (5, 10, 15)
+        # Sagittal (x): u=y, v=z, normal=x
+        self.assertEqual(step_voxel_in_view("x", "right", cur, shape, 1), (5, 11, 15))
+        self.assertEqual(step_voxel_in_view("x", "left", cur, shape, 5), (5, 5, 15))
+        self.assertEqual(step_voxel_in_view("x", "up", cur, shape, 1), (5, 10, 16))
+        self.assertEqual(step_voxel_in_view("x", "down", cur, shape, 1), (5, 10, 14))
+        self.assertEqual(step_voxel_in_view("x", "next", cur, shape, 2), (7, 10, 15))
+        self.assertEqual(step_voxel_in_view("x", "first", cur, shape), (0, 10, 15))
+        self.assertEqual(step_voxel_in_view("x", "last", cur, shape), (9, 10, 15))
+        # Coronal (y): u=x, v=z, normal=y
+        self.assertEqual(step_voxel_in_view("y", "right", cur, shape, 1), (6, 10, 15))
+        self.assertEqual(step_voxel_in_view("y", "next", cur, shape, 1), (5, 11, 15))
+        self.assertEqual(step_voxel_in_view("y", "last", cur, shape), (5, 19, 15))
+        # Axial (z): u=x, v=y, normal=z
+        self.assertEqual(step_voxel_in_view("z", "up", cur, shape, 1), (5, 11, 15))
+        self.assertEqual(step_voxel_in_view("z", "prev", cur, shape, 5), (5, 10, 10))
+        # Clamping
+        self.assertEqual(step_voxel_in_view("z", "next", (5, 10, 29), shape, 5), (5, 10, 29))
+        self.assertEqual(step_voxel_in_view("z", "prev", (5, 10, 0), shape, 5), (5, 10, 0))
+
+    def test_compute_window_level(self):
+        w, l = compute_window_level(1000.0, 500.0, 50.0, 0.0, 1000.0)
+        self.assertAlmostEqual(w, 1000.0)
+        self.assertLess(l, 500.0)  # drag right -> lower level -> brighter
+        w_up, _ = compute_window_level(1000.0, 500.0, 0.0, -40.0, 1000.0)
+        self.assertLess(w_up, 1000.0)  # drag up -> narrower window -> higher contrast
+        w_lo, _ = compute_window_level(10.0, 500.0, 0.0, -5000.0, 1000.0)
+        self.assertGreater(w_lo, 0.0)  # clamped above zero
+
+    def test_clinical_shortcuts_catalog(self):
+        self.assertTrue(len(CLINICAL_SHORTCUTS) >= 15)
+        joined = " | ".join(k for _, k, _ in CLINICAL_SHORTCUTS)
+        for expected in ("Space", "S", "W", "A / D", "Q / E", "Ctrl+F"):
+            self.assertIn(expected, joined)
 
     def test_discover_local_case_bundle_server_layout(self):
         with tempfile.TemporaryDirectory() as d:

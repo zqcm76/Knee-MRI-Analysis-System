@@ -6,7 +6,7 @@ from pathlib import Path
 
 from PyQt5 import QtWidgets
 from PyQt5.QtCore import QPointF, QRectF, Qt, QUrl
-from PyQt5.QtGui import QColor, QDesktopServices, QPainter, QPen, QPolygonF
+from PyQt5.QtGui import QColor, QDesktopServices, QFont, QFontMetrics, QPainter, QPen, QPolygonF
 
 if __package__:
     from ..AnalysisWorker import ReportDownloadWorker
@@ -20,9 +20,13 @@ if str(_ROOT) not in sys.path:
 try:
     from clinical_report import (
         COMPARTMENTS,
+        COMPARTMENT_ZH_NAMES,
         HEALTHY_REFERENCE,
         ROIS,
+        ROI_ZH_NAMES,
+        compartment_zh,
         compute_summary_from_regions,
+        roi_zh,
     )
 except Exception:
     ROIS = [
@@ -32,6 +36,47 @@ except Exception:
         "aLTC", "eLTC", "pLTC", "iLTC", "cLTC",
     ]
     COMPARTMENTS = ["MTC", "cMFC", "LTC", "cLFC"]
+    ROI_ZH_NAMES = {
+        "aMFC": "内侧股骨前区",
+        "ecMFC": "内侧股骨中央外缘区",
+        "ccMFC": "内侧股骨中央核心区",
+        "icMFC": "内侧股骨中央内缘区",
+        "pMFC": "内侧股骨后区",
+        "aLFC": "外侧股骨前区",
+        "ecLFC": "外侧股骨中央外缘区",
+        "ccLFC": "外侧股骨中央核心区",
+        "icLFC": "外侧股骨中央内缘区",
+        "pLFC": "外侧股骨后区",
+        "aMTC": "内侧胫骨前区",
+        "eMTC": "内侧胫骨外缘区",
+        "pMTC": "内侧胫骨后区",
+        "iMTC": "内侧胫骨内缘区",
+        "cMTC": "内侧胫骨中央区",
+        "aLTC": "外侧胫骨前区",
+        "eLTC": "外侧胫骨外缘区",
+        "pLTC": "外侧胫骨后区",
+        "iLTC": "外侧胫骨内缘区",
+        "cLTC": "外侧胫骨中央区",
+    }
+    COMPARTMENT_ZH_NAMES = {
+        "MFC": "内侧股骨",
+        "LFC": "外侧股骨",
+        "MTC": "内侧胫骨",
+        "LTC": "外侧胫骨",
+        "cMFC": "内侧股骨承重区",
+        "cLFC": "外侧股骨承重区",
+    }
+
+    def roi_zh(code):
+        if not code:
+            return "—"
+        return ROI_ZH_NAMES.get(str(code), str(code))
+
+    def compartment_zh(code):
+        if not code:
+            return "—"
+        return COMPARTMENT_ZH_NAMES.get(str(code), str(code))
+
     HEALTHY_REFERENCE = {
         "compartment_mean_th_mm": {"MFC": 2.92, "LFC": 3.07, "MTC": 2.41, "LTC": 2.51},
         "spatial_biomarkers": {},
@@ -74,46 +119,69 @@ class CompartmentRadarWidget(QtWidgets.QWidget):
     def __init__(self, current_vals, ref_vals=None, risk_level="low", parent=None):
         super().__init__(parent)
         self.keys = ("MFC", "LFC", "MTC", "LTC")
-        self.labels = ("内侧股骨 MFC", "外侧股骨 LFC", "内侧胫骨 MTC", "外侧胫骨 LTC")
+        self.labels = ("内侧股骨", "外侧股骨", "内侧胫骨", "外侧胫骨")
         self.current = [float(current_vals.get(k) or 0.0) for k in self.keys]
         ref_map = ref_vals or HEALTHY_REFERENCE["compartment_mean_th_mm"]
         self.ref = [float(ref_map.get(k) or 0.0) for k in self.keys]
         self.risk_level = risk_level
         self.max_val = max(4.0, max(self.current + self.ref, default=4.0) * 1.1)
-        self.setMinimumSize(300, 270)
+        self.setMinimumSize(300, 265)
+        self.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Expanding)
 
     def paintEvent(self, event):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
-        w, h = self.width(), self.height()
-        cx, cy = w / 2.0, h / 2.0 - 8.0
-        radius = min(w, h) * 0.30
+        w, h = float(self.width()), float(self.height())
+
+        label_font = QFont(self.font())
+        label_font.setPointSizeF(8.5)
+        grid_font = QFont(self.font())
+        grid_font.setPointSizeF(8.0)
+
+        legend_h = 30.0
+        top_pad = 42.0
+        bot_pad = 44.0 + legend_h
+        side_pad = 84.0
+        avail_w = max(80.0, w - 2.0 * side_pad)
+        avail_h = max(80.0, h - top_pad - bot_pad)
+        radius = min(avail_w, avail_h) * 0.44
+        cx = w / 2.0
+        cy = top_pad + avail_h / 2.0
         angles = [-math.pi / 2.0 + i * (math.pi / 2.0) for i in range(4)]
 
         # Concentric grid rings (1..4 mm)
         p.setBrush(Qt.NoBrush)
+        p.setFont(grid_font)
         for ring in (1.0, 2.0, 3.0, 4.0):
             r = radius * (ring / self.max_val)
             poly = QPolygonF([QPointF(cx + r * math.cos(a), cy + r * math.sin(a)) for a in angles])
             p.setPen(QPen(QColor("#41464e"), 1))
             p.drawPolygon(poly)
             p.setPen(QColor("#858b94"))
-            p.drawText(QPointF(cx + 4, cy - r + 12), f"{ring:.0f}")
+            p.drawText(QRectF(cx + 4.0, cy - r - 2.0, 22.0, 14.0), Qt.AlignLeft | Qt.AlignTop, f"{ring:.0f}")
 
-        # Axes and labels
+        # Axes and non-overlapping labels
+        p.setFont(label_font)
         for i, a in enumerate(angles):
             ex = cx + radius * math.cos(a)
             ey = cy + radius * math.sin(a)
             p.setPen(QPen(QColor("#51565e"), 1))
             p.drawLine(QPointF(cx, cy), QPointF(ex, ey))
-            lx = cx + (radius + 26) * math.cos(a)
-            ly = cy + (radius + 22) * math.sin(a)
             p.setPen(QColor("#e8eaed"))
-            p.drawText(
-                QRectF(lx - 58.0, ly - 16.0, 116.0, 32.0),
-                Qt.AlignCenter,
-                f"{self.labels[i]}\n{self.current[i]:.2f} mm",
-            )
+            text = f"{self.labels[i]}\n{self.current[i]:.2f} mm"
+            if i == 0:
+                rect = QRectF(cx - 80.0, ey - 42.0, 160.0, 38.0)
+                align = Qt.AlignHCenter | Qt.AlignBottom
+            elif i == 1:
+                rect = QRectF(ex + 8.0, cy - 22.0, max(76.0, w - ex - 10.0), 44.0)
+                align = Qt.AlignLeft | Qt.AlignVCenter
+            elif i == 2:
+                rect = QRectF(cx - 80.0, ey + 5.0, 160.0, 38.0)
+                align = Qt.AlignHCenter | Qt.AlignTop
+            else:
+                rect = QRectF(4.0, cy - 22.0, max(76.0, ex - 10.0), 44.0)
+                align = Qt.AlignRight | Qt.AlignVCenter
+            p.drawText(rect, align, text)
 
         def _polygon(vals):
             pts = []
@@ -140,17 +208,37 @@ class CompartmentRadarWidget(QtWidgets.QWidget):
         p.setPen(QPen(qc, 2.2))
         p.drawPolygon(cur_poly)
 
-        # Legend at bottom
-        ly = h - 18
-        p.setPen(QPen(QColor("#2dd4bf"), 2, Qt.DashLine))
-        p.drawLine(int(w * 0.20), ly, int(w * 0.26), ly)
-        p.setPen(QColor("#a6adb7"))
-        p.drawText(int(w * 0.27), ly - 10, 120, 20, Qt.AlignVCenter, "KL=0 健康参考")
+        # Centered legend at bottom
+        fm = QFontMetrics(label_font)
+        txt_ref = "KL=0 健康参考"
+        txt_cur = "当前病例"
+        swatch_w = 24.0
+        text_gap = 6.0
+        item_gap = 28.0
+        w_ref = swatch_w + text_gap + fm.horizontalAdvance(txt_ref)
+        w_cur = swatch_w + text_gap + fm.horizontalAdvance(txt_cur)
+        total_w = w_ref + item_gap + w_cur
+        sx = (w - total_w) / 2.0
+        ly = h - 18.0
 
+        p.setPen(QPen(QColor("#2dd4bf"), 2, Qt.DashLine))
+        p.drawLine(QPointF(sx, ly), QPointF(sx + swatch_w, ly))
+        p.setPen(QColor("#a6adb7"))
+        p.drawText(
+            QRectF(sx + swatch_w + text_gap, ly - 10.0, fm.horizontalAdvance(txt_ref) + 4.0, 20.0),
+            Qt.AlignLeft | Qt.AlignVCenter,
+            txt_ref,
+        )
+
+        sx2 = sx + w_ref + item_gap
         p.setPen(QPen(qc, 2.2))
-        p.drawLine(int(w * 0.57), ly, int(w * 0.63), ly)
+        p.drawLine(QPointF(sx2, ly), QPointF(sx2 + swatch_w, ly))
         p.setPen(QColor("#e8eaed"))
-        p.drawText(int(w * 0.64), ly - 10, 100, 20, Qt.AlignVCenter, "当前病例")
+        p.drawText(
+            QRectF(sx2 + swatch_w + text_gap, ly - 10.0, fm.horizontalAdvance(txt_cur) + 4.0, 20.0),
+            Qt.AlignLeft | Qt.AlignVCenter,
+            txt_cur,
+        )
         p.end()
 
 
@@ -166,7 +254,9 @@ def _make_kpi_card(title, value, subtitle, accent="#f59e42"):
     t = QtWidgets.QLabel(title)
     t.setStyleSheet("color: #a6adb7; font-size: 9pt; border: none;")
     v = QtWidgets.QLabel(value)
-    v.setStyleSheet(f"color: {accent}; font-size: 13pt; font-weight: bold; border: none;")
+    val_pt = "11.5pt" if len(str(value)) >= 11 else "13pt"
+    v.setStyleSheet(f"color: {accent}; font-size: {val_pt}; font-weight: bold; border: none;")
+    v.setWordWrap(True)
     s = QtWidgets.QLabel(subtitle)
     s.setStyleSheet("color: #858b94; font-size: 8.5pt; border: none;")
     s.setWordWrap(True)
@@ -199,7 +289,6 @@ class MetricsDialog(QtWidgets.QDialog):
         }
 
         self.setWindowTitle("形态学定量分析与 OA 空间生物标志物报告")
-        self.resize(980, 700)
 
         layout = QtWidgets.QVBoxLayout(self)
         tabs = QtWidgets.QTabWidget(self)
@@ -231,6 +320,18 @@ class MetricsDialog(QtWidgets.QDialog):
         close_btn.clicked.connect(self.accept)
         footer.addWidget(close_btn)
         layout.addLayout(footer)
+
+        self.layout().activate()
+        hint = self.sizeHint()
+        target_w = max(1220, hint.width())
+        target_h = max(780, hint.height())
+        screen = (parent.screen() if parent is not None and hasattr(parent, "screen") else None) or QtWidgets.QApplication.primaryScreen()
+        if screen is not None:
+            avail = screen.availableGeometry()
+            target_w = min(target_w, int(avail.width() * 0.94))
+            target_h = min(target_h, int(avail.height() * 0.92))
+        self.resize(target_w, target_h)
+        self.setMinimumSize(min(1060, target_w), min(680, target_h))
 
     def _build_overview_tab(self):
         tab = QtWidgets.QWidget()
@@ -273,12 +374,12 @@ class MetricsDialog(QtWidgets.QDialog):
         cards.addWidget(_make_kpi_card(
             "内侧中央-边缘梯度 (mm)",
             f"{g_cmtc:+.2f} / {g_ccmfc:+.2f}" if g_cmtc is not None and g_ccmfc is not None else "—",
-            "cMTC / ccMFC（健康参考 +0.85 / +0.19）",
+            "内侧胫骨中央 / 内侧股骨核心（健康参考 +0.85 / +0.19）",
             "#ef4444" if (g_ccmfc is not None and g_ccmfc <= -0.35) else "#2dd4bf",
         ))
         cards.addWidget(_make_kpi_card(
             "最重缺损与股骨变异度",
-            f"{max_roi} {max_fcl:.1f}%" if max_fcl is not None else "—",
+            f"{roi_zh(max_roi)} {max_fcl:.1f}%" if max_fcl is not None else "—",
             f"股骨空间 CV={cv_fc:.3f}" if cv_fc is not None else "股骨空间 CV=—",
             "#f59e42" if (max_fcl is not None and max_fcl >= 5.0) else "#2dbe50",
         ))
@@ -294,12 +395,13 @@ class MetricsDialog(QtWidgets.QDialog):
         split = QtWidgets.QHBoxLayout()
         radar_box = QtWidgets.QGroupBox("四间室厚度雷达图（对比 KL=0 健康参考）")
         radar_lay = QtWidgets.QVBoxLayout(radar_box)
+        radar_lay.setContentsMargins(8, 8, 8, 12)
         radar_lay.addWidget(CompartmentRadarWidget(
             self.summary.get("compartment_mean_th", {}),
             (self.summary.get("healthy_reference") or {}).get("compartment_mean_th_mm"),
             risk.get("level", "low"),
         ))
-        split.addWidget(radar_box, 1)
+        split.addWidget(radar_box, 4)
 
         bm_box = QtWidgets.QGroupBox("OA 核心空间生物标志物")
         bm_lay = QtWidgets.QVBoxLayout(bm_box)
@@ -307,28 +409,69 @@ class MetricsDialog(QtWidgets.QDialog):
         keys = [
             ("grad_cMTC_vs_periMTC", "内侧胫骨中央-边缘梯度", "mm"),
             ("grad_ccMFC_vs_periMFC", "内侧股骨中央-边缘梯度", "mm"),
-            ("rel_aLFC_Th", "前外侧股骨相对厚度", "ratio"),
-            ("rel_ccMFC_Th", "中央内侧股骨相对厚度", "ratio"),
-            ("thick_cv_FC", "股骨厚度空间变异系数 (CV)", "ratio"),
+            ("rel_aLFC_Th", "外侧股骨前区相对厚度", "比值"),
+            ("rel_ccMFC_Th", "内侧股骨中央核心区相对厚度", "比值"),
+            ("thick_cv_FC", "股骨厚度空间变异系数 (CV)", "比值"),
         ]
         table = QtWidgets.QTableWidget(len(keys), 4)
         table.setAlternatingRowColors(True)
         table.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
-        table.setHorizontalHeaderLabels(["空间标志物", "当前值", "KL=0 中位 [IQR]", "单位"])
+        table.setWordWrap(False)
+        table.setTextElideMode(Qt.ElideNone)
+        table.verticalHeader().setVisible(False)
+        table.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        table.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        headers = ["空间标志物", "当前值", "健康中位 [IQR]", "单位"]
+        table.setHorizontalHeaderLabels(headers)
+
+        cur_txts = []
+        ref_txts = []
         for row, (k, label, unit) in enumerate(keys):
             val = bm.get(k)
             ref = ref_bm.get(k, {})
             iqr = ref.get("iqr") or [None, None]
+            cur_txt = _fmt(val, 3)
             ref_txt = (
                 f"{ref['median']:.2f} [{iqr[0]:.2f}, {iqr[1]:.2f}]"
                 if "median" in ref and iqr[0] is not None else "—"
             )
+            cur_txts.append(cur_txt)
+            ref_txts.append(ref_txt)
             table.setItem(row, 0, QtWidgets.QTableWidgetItem(label))
-            table.setItem(row, 1, QtWidgets.QTableWidgetItem(_fmt(val, 3)))
-            table.setItem(row, 2, QtWidgets.QTableWidgetItem(ref_txt))
-            table.setItem(row, 3, QtWidgets.QTableWidgetItem(unit))
-        table.horizontalHeader().setSectionResizeMode(QtWidgets.QHeaderView.Stretch)
+            cur_item = QtWidgets.QTableWidgetItem(cur_txt)
+            cur_item.setTextAlignment(Qt.AlignCenter)
+            table.setItem(row, 1, cur_item)
+            ref_item = QtWidgets.QTableWidgetItem(ref_txt)
+            ref_item.setTextAlignment(Qt.AlignCenter)
+            table.setItem(row, 2, ref_item)
+            unit_item = QtWidgets.QTableWidgetItem(unit)
+            unit_item.setTextAlignment(Qt.AlignCenter)
+            table.setItem(row, 3, unit_item)
+
+        fm = table.fontMetrics()
+        hfm = table.horizontalHeader().fontMetrics()
+        w0 = max([hfm.horizontalAdvance(headers[0])] + [fm.horizontalAdvance(lbl) for _, lbl, _ in keys]) + 26
+        w1 = max([hfm.horizontalAdvance(headers[1])] + [fm.horizontalAdvance(txt) for txt in cur_txts]) + 22
+        w2 = max([hfm.horizontalAdvance(headers[2])] + [fm.horizontalAdvance(txt) for txt in ref_txts]) + 22
+        w3 = max([hfm.horizontalAdvance(headers[3])] + [fm.horizontalAdvance(u) for _, _, u in keys]) + 20
+
+        header = table.horizontalHeader()
+        for col, col_w in ((1, w1), (2, w2), (3, w3)):
+            header.setSectionResizeMode(col, QtWidgets.QHeaderView.Fixed)
+            table.setColumnWidth(col, col_w)
+        header.setSectionResizeMode(0, QtWidgets.QHeaderView.Stretch)
+        table.setMinimumWidth(w0 + w1 + w2 + w3 + 12)
+
+        row_h = max(30, fm.height() + 12)
+        hdr_h = max(32, hfm.height() + 16)
+        table.verticalHeader().setDefaultSectionSize(row_h)
+        for row in range(len(keys)):
+            table.setRowHeight(row, row_h)
+        header.setFixedHeight(hdr_h)
+        exact_h = hdr_h + len(keys) * row_h + 2 * table.frameWidth() + 4
+        table.setFixedHeight(exact_h)
         bm_lay.addWidget(table)
+        bm_lay.addStretch(1)
 
         reasons = risk.get("reasons") or []
         if reasons:
@@ -337,7 +480,7 @@ class MetricsDialog(QtWidgets.QDialog):
             rlabel.setStyleSheet("color: #a6adb7; padding-top: 4px;")
             bm_lay.addWidget(rlabel)
 
-        split.addWidget(bm_box, 1)
+        split.addWidget(bm_box, 7)
         vbox.addLayout(split, 1)
 
         if kl is not None:
@@ -375,13 +518,14 @@ class MetricsDialog(QtWidgets.QDialog):
             probs_lay.addLayout(row)
 
         cum_lbl = QtWidgets.QLabel(
-            f"累积概率：P(KL≥2) = {kl['prob_kl_ge2']*100:.1f}%   |   "
-            f"P(KL≥3) = {kl['prob_kl_ge3']*100:.1f}%   |   "
-            f"P(KL≥4) = {kl['prob_kl_ge4']*100:.1f}%"
+            f"累积概率：P(KL≥2)={kl['prob_kl_ge2']*100:.1f}% · "
+            f"P(KL≥3)={kl['prob_kl_ge3']*100:.1f}% · "
+            f"P(KL≥4)={kl['prob_kl_ge4']*100:.1f}%"
         )
+        cum_lbl.setWordWrap(True)
         cum_lbl.setStyleSheet("color: #e8eaed; padding-top: 2px;")
         probs_lay.addWidget(cum_lbl)
-        hbox.addLayout(probs_lay, 1)
+        hbox.addLayout(probs_lay, 4)
 
         drv_lay = QtWidgets.QVBoxLayout()
         drv_title = QtWidgets.QLabel("主要驱动特征（KL≥3 对数几率贡献）：")
@@ -395,6 +539,7 @@ class MetricsDialog(QtWidgets.QDialog):
             col = "#f87171" if inc else "#34d399"
             line = QtWidgets.QLabel(f"• {item['label']}（{val_txt}）  <span style='color:{col}'>{arrow} ({item['contribution']:+.2f})</span>")
             line.setTextFormat(Qt.RichText)
+            line.setWordWrap(True)
             drv_lay.addWidget(line)
         oof = ((kl.get("validation_metrics") or {}).get("oof_5fold_combined") or {})
         if oof:
@@ -402,10 +547,11 @@ class MetricsDialog(QtWidgets.QDialog):
                 f"模型校验 (n={oof.get('n', '—')}, 5折OOF)："
                 f"AUC(≥3)={oof.get('auc_kl_ge3', '—')} · AUC(≥2)={oof.get('auc_kl_ge2', '—')} · ±1级={oof.get('within_1_grade_pct', '—')}%"
             )
+            v_lbl.setWordWrap(True)
             v_lbl.setStyleSheet("color: #858b94; font-size: 8.5pt; padding-top: 4px;")
             drv_lay.addWidget(v_lbl)
         drv_lay.addStretch()
-        hbox.addLayout(drv_lay, 1)
+        hbox.addLayout(drv_lay, 5)
         return box
 
     def _build_regions_tab(self):
@@ -417,12 +563,14 @@ class MetricsDialog(QtWidgets.QDialog):
         table.setAlternatingRowColors(True)
         table.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectRows)
         table.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
-        table.setHorizontalHeaderLabels(["区域", "FCL (%)", "平均厚度 (mm)", "覆盖面积 cAB (mm²)", "体积 (mm³)"])
+        table.setHorizontalHeaderLabels(["软骨亚区", "FCL (%)", "平均厚度 (mm)", "覆盖面积 cAB (mm²)", "体积 (mm³)"])
+        table.verticalHeader().setVisible(False)
+        table.setTextElideMode(Qt.ElideNone)
         table.setSortingEnabled(False)
 
         for row, roi in enumerate(ordered):
             values = regions.get(roi) or {}
-            table.setItem(row, 0, QtWidgets.QTableWidgetItem(roi))
+            table.setItem(row, 0, QtWidgets.QTableWidgetItem(roi_zh(roi)))
             for col, key in enumerate(("FCL", "Mean Thickness", "Surface Area", "Volume"), 1):
                 val = values.get(key)
                 item = _NumericTableItem(_fmt(val, 4), float(val) if val is not None else -1e18)
@@ -438,7 +586,9 @@ class MetricsDialog(QtWidgets.QDialog):
                         item.setForeground(QColor("#6ee7b7"))
                 table.setItem(row, col, item)
         table.setSortingEnabled(True)
-        table.horizontalHeader().setSectionResizeMode(QtWidgets.QHeaderView.Stretch)
+        r_hdr = table.horizontalHeader()
+        r_hdr.setSectionResizeMode(QtWidgets.QHeaderView.Stretch)
+        r_hdr.setSectionResizeMode(0, QtWidgets.QHeaderView.ResizeToContents)
         vbox.addWidget(table, 1)
         hint = QtWidgets.QLabel("色标说明：绿色 FCL < 5%（正常） · 橙色 5% ≤ FCL < 20%（轻中度缺损） · 红色 FCL ≥ 20%（重度缺损）；点击列头可排序。")
         hint.setStyleSheet("color: #a6adb7;")
@@ -457,12 +607,15 @@ class MetricsDialog(QtWidgets.QDialog):
         ctable.setAlternatingRowColors(True)
         ctable.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
         ctable.setHorizontalHeaderLabels(["间室", "FCL (%)", "平均厚度 (mm)", "覆盖面积 cAB (mm²)", "体积 (mm³)"])
+        ctable.verticalHeader().setVisible(False)
         for row, comp in enumerate(comp_keys):
             vals = comps.get(comp) or {}
-            ctable.setItem(row, 0, QtWidgets.QTableWidgetItem(comp))
+            ctable.setItem(row, 0, QtWidgets.QTableWidgetItem(compartment_zh(comp)))
             for col, key in enumerate(("FCL", "Mean Thickness", "Surface Area", "Volume"), 1):
                 ctable.setItem(row, col, QtWidgets.QTableWidgetItem(_fmt(vals.get(key), 4)))
-        ctable.horizontalHeader().setSectionResizeMode(QtWidgets.QHeaderView.Stretch)
+        c_hdr = ctable.horizontalHeader()
+        c_hdr.setSectionResizeMode(QtWidgets.QHeaderView.Stretch)
+        c_hdr.setSectionResizeMode(0, QtWidgets.QHeaderView.ResizeToContents)
         ctable.setMaximumHeight(180)
         comp_lay.addWidget(ctable)
         vbox.addWidget(comp_box)
@@ -473,14 +626,18 @@ class MetricsDialog(QtWidgets.QDialog):
         atable = QtWidgets.QTableWidget(len(areas), 5)
         atable.setAlternatingRowColors(True)
         atable.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
-        atable.setHorizontalHeaderLabels(["ROI", "总面积 tAB (mm²)", "覆盖面积 cAB (mm²)", "裸露面积 dAB (mm²)", "FCL (%)"])
+        atable.verticalHeader().setVisible(False)
+        atable.setTextElideMode(Qt.ElideNone)
+        atable.setHorizontalHeaderLabels(["软骨亚区", "总面积 tAB (mm²)", "覆盖面积 cAB (mm²)", "裸露面积 dAB (mm²)", "FCL (%)"])
         for row, item in enumerate(areas):
-            atable.setItem(row, 0, QtWidgets.QTableWidgetItem(str(item.get("ROI", ""))))
+            atable.setItem(row, 0, QtWidgets.QTableWidgetItem(roi_zh(item.get("ROI", ""))))
             atable.setItem(row, 1, QtWidgets.QTableWidgetItem(_fmt(item.get("tAB_mm2"), 3)))
             atable.setItem(row, 2, QtWidgets.QTableWidgetItem(_fmt(item.get("cAB_mm2"), 3)))
             atable.setItem(row, 3, QtWidgets.QTableWidgetItem(_fmt(item.get("dAB_mm2"), 3)))
             atable.setItem(row, 4, QtWidgets.QTableWidgetItem(_fmt(item.get("FCL_percent"), 3)))
-        atable.horizontalHeader().setSectionResizeMode(QtWidgets.QHeaderView.Stretch)
+        a_hdr = atable.horizontalHeader()
+        a_hdr.setSectionResizeMode(QtWidgets.QHeaderView.Stretch)
+        a_hdr.setSectionResizeMode(0, QtWidgets.QHeaderView.ResizeToContents)
         area_lay.addWidget(atable)
         vbox.addWidget(area_box, 1)
         return tab
@@ -493,23 +650,23 @@ class MetricsDialog(QtWidgets.QDialog):
         try:
             with open(save_path, "w", encoding="utf-8-sig", newline="") as f:
                 w = csv.writer(f)
-                w.writerow(["类型", "区域/指标", "FCL(%)", "MeanThickness(mm)", "cAB(mm2)", "Volume(mm3)"])
+                w.writerow(["类型", "中文名称", "标准代号", "FCL(%)", "MeanThickness(mm)", "cAB(mm2)", "Volume(mm3)"])
                 regions = self.summary.get("regions") or {}
                 for roi in [r for r in ROIS if r in regions] + [r for r in regions if r not in ROIS]:
                     v = regions[roi]
-                    w.writerow(["ROI20", roi, v.get("FCL"), v.get("Mean Thickness"), v.get("Surface Area"), v.get("Volume")])
+                    w.writerow(["ROI20", roi_zh(roi), roi, v.get("FCL"), v.get("Mean Thickness"), v.get("Surface Area"), v.get("Volume")])
                 for comp, v in (self.summary.get("compartments") or {}).items():
-                    w.writerow(["Compartment", comp, v.get("FCL"), v.get("Mean Thickness"), v.get("Surface Area"), v.get("Volume")])
+                    w.writerow(["Compartment", compartment_zh(comp), comp, v.get("FCL"), v.get("Mean Thickness"), v.get("Surface Area"), v.get("Volume")])
                 for k, v in (self.summary.get("spatial_biomarkers") or {}).items():
-                    w.writerow(["Biomarker", k, v, "", "", ""])
+                    w.writerow(["Biomarker", k, k, v, "", "", ""])
                 kl = self.summary.get("kl_prediction")
                 if kl is not None:
-                    w.writerow(["KL_Prediction", "predicted_kl", kl.get("predicted_kl"), "", "", ""])
-                    w.writerow(["KL_Prediction", "expected_kl", kl.get("expected_kl"), "", "", ""])
+                    w.writerow(["KL_Prediction", "预测 KL 分级", "predicted_kl", kl.get("predicted_kl"), "", "", ""])
+                    w.writerow(["KL_Prediction", "期望 KL 分级", "expected_kl", kl.get("expected_kl"), "", "", ""])
                     for key in ("prob_kl_ge2", "prob_kl_ge3", "prob_kl_ge4"):
-                        w.writerow(["KL_Prediction", key, kl.get(key), "", "", ""])
+                        w.writerow(["KL_Prediction", key, key, kl.get(key), "", "", ""])
                     for g, pv in (kl.get("class_probabilities") or {}).items():
-                        w.writerow(["KL_Prediction", f"prob_kl_{g}", pv, "", "", ""])
+                        w.writerow(["KL_Prediction", f"KL-{g} 概率", f"prob_kl_{g}", pv, "", "", ""])
             QtWidgets.QMessageBox.information(self, "导出成功", f"已导出：{save_path}")
         except Exception as exc:
             QtWidgets.QMessageBox.warning(self, "导出失败", str(exc))

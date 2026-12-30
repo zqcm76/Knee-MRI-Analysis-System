@@ -9,28 +9,32 @@ from PyQt5.QtGui import QIcon, QKeySequence
 
 if __package__:
     from .widgets.theme import apply_theme
-    from .widgets.analysis_controls import make_toolbar, AnalysisDialog
+    from .widgets.analysis_controls import make_toolbar, AnalysisDialog, ShortcutsDialog
     from .widgets.thickness_views import ThicknessViews
     from .widgets import (KneeSideSwitch, seg_modify_dialog, DisplaySettingsWidget,
                           ProgressPanel, ViewGrid, MetricsDialog, QcDialog, HistoryDialog, TaskProgressDialog)
     from . import vtk_loader
     from .case_loader import (
         format_cursor_readout,
+        format_pick_readout,
         reslice_plane_to_voxel,
+        step_voxel_in_view,
         voxel_to_world_ras,
         world_ras_to_voxel,
     )
     from .AnalysisWorker import AnalysisWorker, HealthCheckWorker, TaskLogWorker, CaseDownloadWorker
 else:
     from widgets.theme import apply_theme
-    from widgets.analysis_controls import make_toolbar, AnalysisDialog
+    from widgets.analysis_controls import make_toolbar, AnalysisDialog, ShortcutsDialog
     from widgets.thickness_views import ThicknessViews
     from widgets import (KneeSideSwitch, seg_modify_dialog, DisplaySettingsWidget,
                          ProgressPanel, ViewGrid, MetricsDialog, QcDialog, HistoryDialog, TaskProgressDialog)
     import vtk_loader
     from case_loader import (
         format_cursor_readout,
+        format_pick_readout,
         reslice_plane_to_voxel,
+        step_voxel_in_view,
         voxel_to_world_ras,
         world_ras_to_voxel,
     )
@@ -61,6 +65,8 @@ class NiftiSurfaceViewer(QtWidgets.QMainWindow):
         self.opacity_labels = [70] * 5
         self.subject_actors = {}
         self.coverage_actors = {}
+        self.roi20_actors = {}
+        self.surface_mode = "segmentation"
         self.slice_actors = {}
         self.slice_stacks = {}
         self.crosshair_actors = {}
@@ -109,28 +115,30 @@ class NiftiSurfaceViewer(QtWidgets.QMainWindow):
         layout.addLayout(controls)
         self.display_settings = DisplaySettingsWidget(self)
         self.display_settings.surface_changed.connect(self.render_surface)
+        self.display_settings.surface_mode_changed.connect(self.set_surface_mode)
         self.display_settings.bone_contour_changed.connect(self.update_bone_contours)
         self.display_settings.crosshair_changed.connect(self.update_crosshair_visibility)
         self.display_settings.template_changed.connect(self.update_template_overlay)
         self.display_settings.patient_changed.connect(self.update_patient_overlay)
-        self.display_settings.hide()
         self.display_settings.install_sections(self.seg_modify_dialog, self.cartilage_check)
-        self.seg_modify_dialog.close_button.clicked.connect(self.display_settings.display_settings_panel.hide)
         self.view_grid = ViewGrid(self)
         self.view_grid.slice_changed.connect(self.change_slice)
         self.view_grid.slice_clicked.connect(self.on_slice_clicked)
         self.view_grid.point3d_clicked.connect(self.on_point3d_clicked)
+        self.view_grid.window_level_dragged.connect(self.on_window_level_dragged)
         self.view_grid.zoom_requested.connect(self.zoom_view)
         self.view_grid.fit_requested.connect(self.fit_view)
         self.view_grid.layout_changed.connect(self._on_view_layout_changed)
-        layout.addWidget(self.view_grid, 1)
+        body = QtWidgets.QHBoxLayout()
+        body.setContentsMargins(0, 0, 0, 0)
+        body.setSpacing(4)
+        body.addWidget(self.view_grid, 1)
+        body.addWidget(self.display_settings, 0)
+        layout.addLayout(body, 1)
         layout.addWidget(self.progress_panel)
         self.statusBar().hide()
         self.setCentralWidget(frame)
-        self._shortcut_crosshair = QtWidgets.QShortcut(QKeySequence("C"), self)
-        self._shortcut_crosshair.activated.connect(self.toggle_crosshair_shortcut)
-        self._shortcut_escape = QtWidgets.QShortcut(QKeySequence(Qt.Key_Escape), self)
-        self._shortcut_escape.activated.connect(self._restore_grid_shortcut)
+        self._register_clinical_shortcuts()
         self.progress = None
         self.elapsed = QElapsedTimer()
         self.timer = QTimer(self)
@@ -190,15 +198,16 @@ class NiftiSurfaceViewer(QtWidgets.QMainWindow):
         entries=[
             ("open","打开文件",self.open_raw_nii_gz,icons.SP_DialogOpenButton,"打开 MRI"),
             ("analysis","分析",self.show_analysis_dialog,icons.SP_MediaPlay,"一键分析或选择分割、配准、计算指标"),
-            ("display","显示设置",self.show_display_settings,icons.SP_FileDialogContentsView,"调整分割部件与不透明度"),
+            ("display","侧栏设置",self.show_display_settings,icons.SP_FileDialogContentsView,"显示或收起右侧显示设置栏"),
             ("metrics","指标报告",self.show_metrics,icons.SP_FileDialogDetailedView,"查看分区指标"),
-            ("thickness","热力图",self.thickness_views.show,icons.SP_DesktopIcon,"查看厚度和分区 FCL"),
+            ("thickness","3D 厚度/分区",self.thickness_views.show,icons.SP_DesktopIcon,"查看三维软骨厚度、20 亚区划分与分区 FCL"),
             ("resume","继续等待",self.resume_task,icons.SP_MediaSkipForward,"继续等待 / 重取结果"),
             ("retry","重新提交",self.retry_task,icons.SP_BrowserReload,"确认原任务失败后重新提交"),
             ("qc","配准质控",self.show_qc,icons.SP_DialogApplyButton,"查看配准质控"),
             ("history","历史/本地",self.open_history_dialog,icons.SP_DirHomeIcon,"加载服务端历史病例或本地离线结果目录"),
             ("template","载入模板",self.open_template_overlay,icons.SP_DirOpenIcon,"载入当前病例的已有配准标签"),
             ("reset","恢复默认",self.default_back,icons.SP_DialogResetButton,"恢复显示默认设置"),
+            ("shortcuts","快捷键",self.show_shortcuts_dialog,icons.SP_DialogHelpButton,"查看鼠标与键盘快捷键指南 (F1)"),
         ]
         self.actions=make_toolbar(self,entries)
         # Internal step actions retain the existing prerequisite logic.
@@ -229,16 +238,17 @@ class NiftiSurfaceViewer(QtWidgets.QMainWindow):
         busy = self.busy()
         self.actions["thickness"].setEnabled(bool(self.thickness_views.windows) and not busy)
         self.actions["open"].setEnabled(not busy)
-        self.actions["display"].setEnabled(self.current_volume is not None and not busy)
+        self.actions["display"].setEnabled(True)
+        self.actions["display"].setChecked(self.display_settings.isVisible())
         self.actions["analysis"].setEnabled(self.current_volume is not None and not busy and not self.pending)
         self.actions["seg"].setEnabled(self.current_volume is not None and not busy and not self.pending)
         self.actions["reg"].setEnabled(self.current_seg_volume is not None and not busy and not self.pending)
         self.actions["morph"].setEnabled(self.registration_done and not busy and not self.pending)
         self.actions["metrics"].setEnabled(self.metrics is not None)
-        self.display_settings.coverage_check.setEnabled(bool(self.coverage_actors))
+        has_analysis = bool(self.roi20_actors or self.coverage_actors)
+        self.display_settings.set_mode_availability(bool(self.roi20_actors), bool(self.coverage_actors))
         self.display_settings.bone_contour_check.setEnabled(bool(self.patient_bone_overlays or self.template_bone_overlays))
-        self.cartilage_check.setEnabled(bool(self.coverage_actors))
-        self.display_settings.legend.setVisible(bool(self.coverage_actors) and self.display_settings.coverage_check.isChecked())
+        self.cartilage_check.setEnabled(has_analysis)
         self.display_settings.template_check.setEnabled(bool(self.template_overlays))
         self.display_settings.patient_check.setEnabled(bool(self.patient_overlays))
         self.display_settings.patient_opacity.setEnabled(bool(self.patient_overlays))
@@ -249,6 +259,11 @@ class NiftiSurfaceViewer(QtWidgets.QMainWindow):
         self.actions["template"].setEnabled(self.current_volume is not None and not busy and not self.pending)
         self.actions["resume"].setEnabled(bool(self.task_id) and self.pending and not busy)
         self.actions["retry"].setEnabled(bool(self.operation) and self.pending and not busy)
+        if hasattr(self, "toolbar_widget_actions"):
+            if "resume" in self.toolbar_widget_actions:
+                self.toolbar_widget_actions["resume"].setVisible(bool(self.task_id) and self.pending)
+            if "retry" in self.toolbar_widget_actions:
+                self.toolbar_widget_actions["retry"].setVisible(bool(self.operation) and self.pending)
         self.actions["qc"].setEnabled(self.registration_qc is not None)
         self.side.setEnabled(not busy and self.case_id is None and not self.pending)
         self.seg_modify_dialog.set_busy(busy or self.pending or self.current_volume is None)
@@ -284,6 +299,10 @@ class NiftiSurfaceViewer(QtWidgets.QMainWindow):
         self.registration_qc = None
         self.subject_actors.clear()
         self.coverage_actors.clear()
+        self.roi20_actors.clear()
+        self.surface_mode = "segmentation"
+        self.display_settings.set_mode_availability(False, False)
+        self.display_settings.set_surface_mode("segmentation")
         self.clear_template_overlay()
         self.clear_patient_overlay()
         self.view_grid.ren_3d.RemoveAllViewProps()
@@ -312,11 +331,154 @@ class NiftiSurfaceViewer(QtWidgets.QMainWindow):
         QTimer.singleShot(0, self._fit_visible_slice_views)
         self.update_actions()
 
+    def _register_clinical_shortcuts(self):
+        self._shortcuts = []
+
+        def _bind(seq, fn):
+            sc = QtWidgets.QShortcut(QKeySequence(seq), self)
+            sc.setContext(Qt.WindowShortcut)
+            sc.activated.connect(fn)
+            self._shortcuts.append(sc)
+
+        # Layout & view (Mimics / ITK-SNAP)
+        _bind(Qt.Key_Space, self.toggle_maximize_active_shortcut)
+        _bind(Qt.Key_Escape, self._restore_grid_shortcut)
+        _bind("Ctrl+F", self.fit_all_views_shortcut)
+        _bind("R", self.fit_all_views_shortcut)
+        _bind("Ctrl++", lambda: self.zoom_view(self.view_grid.hovered_or_active_key(), 1.25))
+        _bind("Ctrl+=", lambda: self.zoom_view(self.view_grid.hovered_or_active_key(), 1.25))
+        _bind("Ctrl+-", lambda: self.zoom_view(self.view_grid.hovered_or_active_key(), 0.8))
+        _bind("Ctrl+0", self.reset_window_level_shortcut)
+        _bind("Ctrl+I", self.reset_window_level_shortcut)
+
+        # Crosshair & slice navigation (ITK-SNAP + Mimics 3D arrow orbit)
+        for key, direction in (
+            (Qt.Key_Left, "left"),
+            (Qt.Key_Right, "right"),
+            (Qt.Key_Up, "up"),
+            (Qt.Key_Down, "down"),
+        ):
+            _bind(key, lambda d=direction: self.navigate_arrow_shortcut(d, step=1))
+            _bind(f"Shift+{QKeySequence(key).toString()}", lambda d=direction: self.navigate_arrow_shortcut(d, step=5))
+        _bind(Qt.Key_PageUp, lambda: self.step_slice_shortcut("next", 1))
+        _bind(Qt.Key_PageDown, lambda: self.step_slice_shortcut("prev", 1))
+        _bind("Shift+PgUp", lambda: self.step_slice_shortcut("next", 5))
+        _bind("Shift+PgDown", lambda: self.step_slice_shortcut("prev", 5))
+        _bind("]", lambda: self.step_slice_shortcut("next", 1))
+        _bind("[", lambda: self.step_slice_shortcut("prev", 1))
+        _bind(Qt.Key_Home, lambda: self.step_slice_shortcut("first", 1))
+        _bind(Qt.Key_End, lambda: self.step_slice_shortcut("last", 1))
+        _bind("X", self.toggle_crosshair_shortcut)
+        _bind("Shift+X", self.toggle_crosshair_shortcut)
+        _bind("C", self.center_crosshair_shortcut)
+
+        # Layer visibility & opacity (ITK-SNAP)
+        _bind("S", lambda: self.display_settings.patient_check.setChecked(not self.display_settings.patient_check.isChecked()))
+        _bind("A", lambda: self._adjust_slider(self.display_settings.patient_opacity, -10))
+        _bind("D", lambda: self._adjust_slider(self.display_settings.patient_opacity, +10))
+        _bind("W", self.toggle_template_layer_shortcut)
+        _bind("Q", lambda: self._adjust_template_opacity(-10))
+        _bind("E", lambda: self._adjust_template_opacity(+10))
+        _bind("B", lambda: self.display_settings.bone_contour_check.setChecked(not self.display_settings.bone_contour_check.isChecked()))
+
+        # 3D mode quick switches & common actions
+        _bind("1", lambda: self._switch_surface_mode_shortcut("roi20"))
+        _bind("2", lambda: self._switch_surface_mode_shortcut("coverage"))
+        _bind("3", lambda: self._switch_surface_mode_shortcut("segmentation"))
+        _bind("Ctrl+O", lambda: self.open_raw_nii_gz() if self.actions["open"].isEnabled() else None)
+        _bind("Ctrl+R", lambda: self.show_metrics() if self.actions["metrics"].isEnabled() else None)
+        _bind(Qt.Key_F1, self.show_shortcuts_dialog)
+
+    def _adjust_slider(self, slider, delta):
+        if slider.isEnabled():
+            slider.setValue(max(slider.minimum(), min(slider.maximum(), slider.value() + int(delta))))
+
+    def _adjust_template_opacity(self, delta):
+        self._adjust_slider(self.display_settings.template_opacity, delta)
+        self._adjust_slider(self.display_settings.template_3d_opacity, delta)
+
+    def toggle_template_layer_shortcut(self):
+        target = not (self.display_settings.template_check.isChecked() or self.display_settings.template_3d_check.isChecked())
+        if self.display_settings.template_check.isEnabled():
+            self.display_settings.template_check.setChecked(target)
+        if self.display_settings.template_3d_check.isEnabled():
+            self.display_settings.template_3d_check.setChecked(target)
+
+    def _switch_surface_mode_shortcut(self, mode):
+        if mode == "roi20" and not self.roi20_actors:
+            return
+        if mode == "coverage" and not self.coverage_actors:
+            return
+        self.display_settings.set_surface_mode(mode, emit_signal=True)
+
+    def toggle_maximize_active_shortcut(self):
+        key = self.view_grid.hovered_or_active_key()
+        self.view_grid.toggle_maximize(key)
+
+    def fit_all_views_shortcut(self):
+        for k in ("3d", "x", "y", "z"):
+            self.fit_view(k)
+
+    def reset_window_level_shortcut(self):
+        if not self.slice_actors:
+            return
+        vtk_loader.reset_slice_window_level(self.slice_actors)
+        for key in ("x", "y", "z"):
+            if key in self.view_grid.widgets:
+                self.view_grid.widgets[key].GetRenderWindow().Render()
+        self.progress_panel.pipeline_label.setText("已重置 MRI 窗宽窗位（Ctrl+I / Ctrl+0）")
+
+    def on_window_level_dragged(self, dx, dy):
+        res = vtk_loader.adjust_slice_window_level(self.slice_actors, dx, dy)
+        if res is None:
+            return
+        new_w, new_l = res
+        for key in ("x", "y", "z"):
+            if key in self.view_grid.widgets:
+                self.view_grid.widgets[key].GetRenderWindow().Render()
+        self.view_grid.cursor_label.setText(f"窗宽 (W): {new_w:.1f}  |  窗位 (L): {new_l:.1f}  （Ctrl+I 重置）")
+
+    def navigate_arrow_shortcut(self, direction, step=1):
+        key = self.view_grid.hovered_or_active_key()
+        if key == "3d":
+            vtk_loader.nudge_3d_camera(self.view_grid.ren_3d, direction, step_deg=5.0 * step if step > 1 else 10.0)
+            self.view_grid.vtk_widget.GetRenderWindow().Render()
+            return
+        if self.current_volume is None or not self.slice_actors:
+            return
+        new_vox = step_voxel_in_view(key, direction, self.current_slice_indices(), self.current_volume.shape, step=step)
+        self.set_all_slice_indices(*new_vox)
+
+    def step_slice_shortcut(self, direction, step=1):
+        if self.current_volume is None or not self.slice_actors:
+            return
+        key = self.view_grid.hovered_or_active_key()
+        if key == "3d":
+            key = "z"
+        new_vox = step_voxel_in_view(key, direction, self.current_slice_indices(), self.current_volume.shape, step=step)
+        self.set_all_slice_indices(*new_vox)
+
+    def center_crosshair_shortcut(self):
+        if self.current_volume is None or not self.slice_actors:
+            return
+        indices = self.current_slice_indices()
+        for axis in ("x", "y", "z"):
+            vtk_loader.center_slice_camera_on_voxel(
+                self.view_grid.renderers[axis], axis, self.current_volume, indices
+            )
+            self.view_grid.widgets[axis].GetRenderWindow().Render()
+        self.progress_panel.pipeline_label.setText("已将三视图居中对齐到当前十字线（C）")
+
     def toggle_crosshair_shortcut(self):
         new_state = not self.display_settings.crosshair_check.isChecked()
         self.display_settings.crosshair_check.setChecked(new_state)
-        state_txt = "已开启" if new_state else "已隐藏"
-        self.progress_panel.pipeline_label.setText(f"十字线联动{state_txt}（快捷键 C）")
+        state_txt = "已显示" if new_state else "已隐藏"
+        self.progress_panel.pipeline_label.setText(f"十字线{state_txt}（X 显隐 · C 居中）")
+
+    def show_shortcuts_dialog(self):
+        dlg = ShortcutsDialog(self)
+        dlg.exec_()
+        dlg.deleteLater()
 
     def _restore_grid_shortcut(self):
         if self.view_grid.maximized_key is not None:
@@ -395,7 +557,7 @@ class NiftiSurfaceViewer(QtWidgets.QMainWindow):
             self.cursor_3d_actor,
             self.current_volume,
             indices,
-            visible=visible and bool(self.subject_actors or self.coverage_actors),
+            visible=visible and bool(self.subject_actors or self.coverage_actors or self.roi20_actors),
         )
         world_ras = voxel_to_world_ras(indices, self.current_volume.affine)
         intensity = vtk_loader.sample_volume_voxel(self.current_volume, indices)
@@ -455,6 +617,10 @@ class NiftiSurfaceViewer(QtWidgets.QMainWindow):
         voxel = world_ras_to_voxel(pos, self.current_volume.affine, self.current_volume.shape)
         if voxel is not None:
             self.set_all_slice_indices(*voxel)
+        actor = picker.GetActor()
+        if self.surface_mode == "roi20" and actor is not None and hasattr(actor, "_roi_arrays"):
+            extra = format_pick_readout(picker.GetCellId(), actor._roi_arrays, self.thickness_views.regional_fcl)
+            self.view_grid.cursor_label.setText(self.view_grid.cursor_label.text() + "  ||  " + extra)
 
     def change_slice(self, axis, index):
         if self.current_volume is None or axis not in self.slice_actors:
@@ -476,20 +642,27 @@ class NiftiSurfaceViewer(QtWidgets.QMainWindow):
         self.update_crosshair_positions(render=True)
 
     def show_display_settings(self):
-        self.seg_modify_dialog.show()
-        self.seg_modify_dialog.set_settings(self.selected_labels, self.opacity_labels)
-        self.seg_modify_dialog.set_has_segmentation(self.current_seg_volume is not None)
-        self.display_settings.open_from(self.toolbar_buttons["display"])
+        visible = not self.display_settings.isVisible()
+        self.display_settings.setVisible(visible)
+        self.actions["display"].setChecked(visible)
+        if visible:
+            self.seg_modify_dialog.set_settings(self.selected_labels, self.opacity_labels)
+            self.seg_modify_dialog.set_has_segmentation(self.current_seg_volume is not None)
+        QTimer.singleShot(0, self._fit_visible_slice_views)
+
+    def set_surface_mode(self, mode):
+        self.surface_mode = mode
+        self.render_surface()
 
     def show_modify_dialog(self):
+        self.display_settings.setVisible(True)
+        self.actions["display"].setChecked(True)
         self.seg_modify_dialog.set_settings(self.selected_labels, self.opacity_labels)
         self.seg_modify_dialog.set_has_segmentation(self.current_seg_volume is not None)
-        self.seg_modify_dialog.show()
-        self.seg_modify_dialog.raise_()
 
     def preview_modify_settings(self, selected, opacity):
         self.selected_labels, self.opacity_labels = selected.copy(), opacity.copy()
-        if self.subject_actors or self.coverage_actors:
+        if self.subject_actors or self.coverage_actors or self.roi20_actors:
             self.render_surface()
 
     def apply_modify_settings(self, selected, opacity):
@@ -533,6 +706,7 @@ class NiftiSurfaceViewer(QtWidgets.QMainWindow):
                 self.subject_actors.clear()
             # Hide obsolete metrics/geometry before any recomputation.
             self.coverage_actors.clear()
+            self.roi20_actors.clear()
             self.metrics = self.summary = self.coverage_manifest = None
             self.result_files = {}
             if operation in {"segmentation", "registration"}:
@@ -680,12 +854,18 @@ class NiftiSurfaceViewer(QtWidgets.QMainWindow):
                     result["files"]["bone_coverage"],
                 )
                 self.coverage_actors = actors
+                self.roi20_actors = vtk_loader.load_roi20_actors(
+                    result["files"].get("femur_thickness"),
+                    result["files"].get("tibia_thickness"),
+                )
                 self.metrics = result["metrics"]
                 self.summary = result.get("summary")
                 self.result_files.update(result.get("files", {}))
                 self.coverage_manifest = manifest
                 self.thickness_views.load(result["files"])
-                self.display_settings.coverage_check.setChecked(True)
+                self.surface_mode = "roi20" if self.roi20_actors else "coverage"
+                self.display_settings.set_mode_availability(bool(self.roi20_actors), bool(self.coverage_actors))
+                self.display_settings.set_surface_mode(self.surface_mode)
                 self.cartilage_check.setChecked(False)
             self.rebuild_scene()
             if operation in {"segmentation", "analysis"}:
@@ -698,8 +878,8 @@ class NiftiSurfaceViewer(QtWidgets.QMainWindow):
             self.status_text = {
                 "segmentation": "分割已显示，可继续配准",
                 "registration": "配准完成：紫色为模板软骨参考，可调整叠加不透明度",
-                "morphometry": "计算完成：绿色为软骨覆盖，灰色为其余骨面",
-                "analysis": "全流程完成：分割、配准、指标及模型已加载，可点击“指标结果”查看",
+                "morphometry": "计算完成：已展示 20 亚区三维划分（可在右侧切换覆盖/分割模型）",
+                "analysis": "全流程完成：已展示 20 亚区三维划分与定量指标，可点击“指标报告”查看",
             }[result["operation"]]
             self.on_phase(5, self.status_text)
             if operation in {"morphometry", "analysis"}:
@@ -710,7 +890,7 @@ class NiftiSurfaceViewer(QtWidgets.QMainWindow):
     def rebuild_scene(self):
         self.view_grid.ren_3d.RemoveAllViewProps()
         for actor in (list(self.subject_actors.values()) + list(self.coverage_actors.values())
-                      + list(self.template_3d_actors.values())):
+                      + list(self.roi20_actors.values()) + list(self.template_3d_actors.values())):
             self.view_grid.ren_3d.AddActor(actor)
         if self.cursor_3d_actor is not None:
             self.view_grid.ren_3d.AddActor(self.cursor_3d_actor)
@@ -791,7 +971,7 @@ class NiftiSurfaceViewer(QtWidgets.QMainWindow):
         self.update_template_overlay()
         self.update_bone_contours()
         self.rebuild_scene()
-        if not self.subject_actors and not self.coverage_actors:
+        if not self.subject_actors and not self.coverage_actors and not self.roi20_actors:
             self.view_grid.ren_3d.ResetCamera()
         self.view_grid.ren_3d.ResetCameraClippingRange()
         self.view_grid.vtk_widget.GetRenderWindow().Render()
@@ -823,8 +1003,14 @@ class NiftiSurfaceViewer(QtWidgets.QMainWindow):
         for actor in self.template_3d_actors.values():
             actor.SetVisibility(self.display_settings.template_3d_check.isChecked())
             actor.GetProperty().SetOpacity(opacity)
-        analysis = bool(self.coverage_actors) and self.display_settings.coverage_check.isChecked()
-        self.display_settings.legend.setVisible(analysis)
+        if self.surface_mode == "roi20" and self.roi20_actors:
+            active_mode = "roi20"
+        elif self.surface_mode == "coverage" and self.coverage_actors:
+            active_mode = "coverage"
+        else:
+            active_mode = "segmentation"
+        analysis = active_mode in ("roi20", "coverage")
+        self.display_settings.set_mode_availability(bool(self.roi20_actors), bool(self.coverage_actors))
         for label, actor in self.subject_actors.items():
             # Hide preview bone while metric bone is shown: no duplicate surfaces.
             visible = self.selected_labels[label-1]
@@ -833,8 +1019,10 @@ class NiftiSurfaceViewer(QtWidgets.QMainWindow):
             actor.SetVisibility(visible)
             actor.GetProperty().SetOpacity(self.opacity_labels[label-1] / 100)
         for label, actor in self.coverage_actors.items():
-            actor.SetVisibility(analysis and self.selected_labels[label-1])
-            # Opaque analysis faces keep red/green categorical coloring readable.
+            actor.SetVisibility(active_mode == "coverage" and self.selected_labels[label-1])
+            actor.GetProperty().SetOpacity(1.0)
+        for label, actor in self.roi20_actors.items():
+            actor.SetVisibility(active_mode == "roi20" and self.selected_labels[label-1])
             actor.GetProperty().SetOpacity(1.0)
         if hasattr(self, "view_grid"):
             self.view_grid.vtk_widget.GetRenderWindow().Render()
@@ -902,6 +1090,8 @@ class NiftiSurfaceViewer(QtWidgets.QMainWindow):
             self.coverage_manifest = None
             self.subject_actors.clear()
             self.coverage_actors.clear()
+            self.roi20_actors.clear()
+            self.surface_mode = "segmentation"
             self.clear_template_overlay()
             self.clear_patient_overlay()
 
@@ -951,6 +1141,19 @@ class NiftiSurfaceViewer(QtWidgets.QMainWindow):
                 self.cartilage_check.setChecked(False)
             if bundle.get("has_thickness"):
                 self.thickness_views.load(files)
+                self.roi20_actors = vtk_loader.load_roi20_actors(
+                    files.get("femur_thickness"),
+                    files.get("tibia_thickness"),
+                )
+            if self.roi20_actors:
+                self.surface_mode = "roi20"
+            elif self.coverage_actors:
+                self.surface_mode = "coverage"
+            else:
+                self.surface_mode = "segmentation"
+            self.display_settings.set_mode_availability(bool(self.roi20_actors), bool(self.coverage_actors))
+            self.display_settings.set_surface_mode(self.surface_mode)
+            self.cartilage_check.setChecked(False)
 
             self.rebuild_scene()
             self.view_grid.ren_3d.ResetCamera()
@@ -978,7 +1181,9 @@ class NiftiSurfaceViewer(QtWidgets.QMainWindow):
             self.view_grid.widgets[key].GetRenderWindow().Render()
         self.selected_labels, self.opacity_labels = [True]*5, [70]*5
         self.seg_modify_dialog.set_settings(self.selected_labels, self.opacity_labels)
-        self.display_settings.coverage_check.setChecked(True)
+        default_mode = "roi20" if self.roi20_actors else ("coverage" if self.coverage_actors else "segmentation")
+        self.surface_mode = default_mode
+        self.display_settings.set_surface_mode(default_mode)
         self.cartilage_check.setChecked(False)
         self.display_settings.template_check.setChecked(True)
         self.display_settings.template_opacity.setValue(40)
